@@ -55,7 +55,7 @@
 ## 2. 系统架构
 
 - 后端：`main.py` 是 FastAPI 入口，包含 Telegram 账号运行时、监听、调度、签到、注册、任务 API 和面板 API。
-- 前端：`web/index.html` 是单文件面板，负责账号切换、任务卡、编辑表单、日志、AI 草稿/排障展示。
+- 前端：`web/index.html` 是单文件面板，负责账号切换、任务卡、编辑表单、日志、AI 草稿/排障展示；全局功能搜索的界面与定位在 `web/static/feature-search.js`，功能索引集中在 `web/static/feature-search-config.js`。
 - 账号隔离：每个 Telegram 账号有独立运行时和独立 `config.db`；任务、日志、设置、会话都按当前账号读取。AI 排障只能看当前账号、当前任务主键 `rule_id=-任务id` 的日志。
 - 配置库：每个账号的 `data/config.db`；核心表包括 `automations`（任务）、`hits`（执行日志）、`settings`（设置）、`watched_groups`（监听群）、`panel_sessions`（面板会话）。
 - 运行时：`account_runtime.py` 管理 Telethon client、登录状态、任务锁、调度计划、停止标记等。
@@ -69,9 +69,9 @@
 - 续播状态机：`continue` 取最近一条历史，`PlayedPercentage < 70` 且未标记看完时按 `UserData.PlaybackPositionTicks` 续看；达到 70% 或已看完时，若是剧集就往后找未看完的下一集，没有下一集或本身是电影就继续下一条历史；全部历史都不可用才回退 `_pick_item()` 的原随机逻辑。`series` 读完整剧集列表，找 `LastPlayedDate` 最新的一集：未看完从保存位置续播，已看完取下一集；最后一集已看完时标记 `series_finished` 并返回空计划，不再回到第一集巡演，由 `_finish_finished_series()` 回退 `latest` 并通知。首轮无记录从第一集开始。指定剧模式只允许 `mark` / `keep`，后端会把 `clean` 强制改为 `keep` 并清掉 `clean_userdata`，`random` 也只在 `mark` / `keep` 中随机；运行中的 `_stop()` 和异常自愈同样不会清指定剧进度。`continue` 仍可选择 `clean`，清理后下一次没有历史会回退随机。
 - 观看时长与失败换集：`continue` / `series` 首次按“期望任务时长”设定 `task_target_sec`，单集片长不够时任务会继续下一集补足，不会被单集片长截断；`latest` 仍按单集片长截断，保持原进度条行为。`watch_one()` 会先遍历当前条目的所有 `MediaSources` 逐个尝试；当前集全部版本都失败时，`continue` / `series` 才换下一集，最多连续跳过 2 集。续播使用 Emby 保存的起播位置，新集/第一集从 0 开始，心跳进度仍按 `build_plan()` 推进。
 - 指定剧完结与下一次集数：`emby_accounts` 新增 `watch_next_episode_label`，由 `episode_label()` 生成「第 N 季第 M 集 · 标题」，选剧/换剧时先写「从第一集开始」，保存后前端调用 `POST /api/emby/accounts/{id}/next-episode`，由 `refresh_next_episode_label()` 即时读取分集与 `UserData`、写回真实续看集；每次任务结束再由 `_finish()` 写回下一次预计集数；看完最后一集或切回非 `series` 模式时清空。`series_done_at` / `series_done_name` 记录已完结提醒，`update_account()` 在观看模式或剧集变化时清空。完结时 `run_keepalive()` 返回 `series_finished=True`，`_finish_finished_series()` 只在首次完结时把账号改回 `latest`，并通过 `notify` 发送一次「🎬 观看保号 · 账号名」通知；前端 `maybeShowEmbySeriesDone()` 每次页面加载弹一次，账号卡 `embyWatchText()` 持续显示提醒。
-- 观看总时间范围：全局配置 `settings.key='emby_ka_config'` 新增 `window_enabled`、`window_start`（默认 `01:00`）、`window_end`（默认 `06:00`），`normalize_hhmm()` 校验格式且起止不能相同。`in_watch_window()` 支持跨午夜，`next_window_start()` 计算下一个窗口；`tick()` 在范围外把到期自动账号的 `next_run_at` 推到下个窗口开始，`advance()` 只处理 `kind!='auto'`，因此手动任务和连通测试不受总窗口限制。
+- 观看总时间范围：全局配置 `settings.key='emby_ka_config'` 新增 `window_enabled`、`window_start`（默认 `01:00`）、`window_end`（默认 `06:00`），`normalize_hhmm()` 校验格式且起止不能相同。`in_watch_window()` 支持跨午夜，`next_window_start()` 计算下一个窗口。普通自动排期落在窗口外或恰好卡在窗口起点时，`reschedule_outside_window()` / `tick()` 会把它推到窗口内的随机时刻，不再统一显示 `01:00`；已经位于窗口内且不在起点的排期保持不动。失败重试由 `retry_at` 精确控制，按 `retry_hours` 排到失败后的固定小时数，`reschedule_outside_window()` 完全跳过待重试账号，即使重试时刻在窗口外也不重排；`tick()` 和 `advance()` 允许已到点的重试任务在窗口外执行。手动任务和连通测试不受总窗口限制。
 - 独立开 App 请求（Capabilities）：`emby_accounts.cap_windows` 保存任务自己的时间段（`NULL` 表示默认 `12:00–14:00`、`18:00–22:00`，`[]` 表示该任务不发），`emby_ka_config.cap_global_enabled` / `cap_global_windows` 提供全局覆盖；全局开启后任务自己的时间段失效但保留。每个任务在每个时间段内随机发一次 `POST /Sessions/Capabilities/Full`，时间段可删改、可无限新增，重叠时每个时间段各发一次；有 `next_run_at` 的任务在排期前 10 分钟额外发一次，不替代日常时间段。独立请求只登录/复用 token 后发 Capabilities，不发 `PlaybackInfo`、不取流、不发 `Playing/Progress/Stopped`，不写 `emby_runs`；调度记录在 `emby_cap_pings`，保留 7 天。正式伪装播放不再发送 Capabilities，`run_keepalive()` 从 `PlaybackInfo` 开始。
-- 预演文案：`runEmbyAccount()` 不再用 `kaLastItem()` 猜上一次片名；未指定影片时 `introItem=''`，`kaNowText()` 连接阶段显示「正在打开资源库」、浏览阶段显示「正在打开剧集」，详情阶段拿到真实条目后才显示「正在查看剧集：…」。
+- 预演文案与步骤：`runEmbyAccount()` 不再用 `kaLastItem()` 猜上一次片名；未指定影片时 `introItem=''`，`kaNowText()` 连接阶段显示「正在打开资源库」、浏览阶段显示「正在打开剧集」，详情阶段拿到真实条目后才显示「正在查看剧集：…」。10 秒启动预演只走「准备观看、登录账号、连接服务、浏览片库、看详情页」五步，停在「看详情页」；「加载播放」及之后步骤只在后台真实模拟播放回传时显示。原「开始播放」步骤文案改为「稳定播放」，仍兼容后台 `开始观看` / `正常观看中` 步骤名匹配。
 - 观看任务可选动作：`emby_accounts.weak_net_mode` / `seek_mode` 取 `on`、`random`、`off`，`ending_action` 取 `clean`、`mark`、`keep`、`random`；新建任务默认 `keep`，只有显式选择 `clean` / `clean_userdata=1` 才清理观看记录。`next_weak_net` / `next_seek` / `next_ending_action` 保存排期下一次实际会执行的结果，排期列表和保活中心直接展示这组值；任务结束后由 `_finish` 重掷（连通测试 `probe` 不重掷）。`clean_userdata` 只作为旧客户端兼容字段，新代码以 `ending_action` 为准。保活中心启动阶段也会读取任务关闭项，关闭的「模拟弱网」「拉进度条」从启动开始即显示 ×；运行中再按 `live` 的实际命中和结尾动作刷新。保留 10 秒启动预演走步骤，但预演不推进度条；预演结束后提交任务并接续步骤，进度从真实起播后开始计算。保活中心 `progress` 只按 `watched_sec / plan_sec` 计算，准备阶段保持 0；步骤完成度只通过 `kaFlow` 状态展示，不能用步骤数量推百分比。
 - 观看结尾请求：先发 `POST /Sessions/Playing/Stopped`，保持视频连接约 0.8 秒后再断流；随后 `clean` 用 `POST /Users/{UserId}/Items/{ItemId}/UserData` 重置播放状态、播放次数和续播进度，`mark` 用 Emby 官方 `POST /Users/{UserId}/PlayedItems/{ItemId}`，`keep` 只停止会话、不写 UserData。所有请求复用 `build_headers(profile)`（登录后传 `token` / `user_id`）的 UA、Client、Device、Version、DeviceId，禁止另拼请求头。
 - 观看取流与身份：`_stream_variants()` 优先真实客户端使用的 `/emby/videos/{ItemId}/original.{ext}`（容器为 `mov,mp4,...` 时收敛为 `mp4`），失败才退回官方 `Static=true` 的 `/emby/Videos/{ItemId}/stream.{ext}`；不再先发 `Static=false` 触发 ffmpeg 500。观看主链路改用 `_open_live_stream()` 一次播放只开一条长连接：从 0 开始不带 `Range`，连接保持到播放结束或流量上限；`_pull()` 仅保留给非 SenPlayer 的 MKV 尾部探测等旧路径。SenPlayer 取流使用 `build_stream_headers()`：`X-Emby-Authorization` 用 `UserId` + `Token`（不是 `Emby UserId`），带 `Icy-MetaData: 1`，不带 `Accept-Language`；URL 带 `DeviceId`、`MediaSourceId`、`PlaySessionId`、`api_key`、`X-Emby-Token`。登录后 API 头仍由 `build_headers(profile, token, user_id)` 补 `X-Emby-Token` 和 `X-Emby-Authorization` 的 `Token` / `Emby UserId`，不再发送 `x-emby-client` 等自定义头；原文件直连的 `PlayMethod` 为 `DirectPlay`。内置模板共 8 个，版本跟客户端最新：SenPlayer 6.4.1、EplayerX 10.0.24、Forward 1.3.18、Rex 1.2、Hills 1.11.0、Yamby 2.1.0.11、CapyPlayer 1.1.8、Lenna 1.0.18。模板 `device_id` 留空；新账号套用模板时由 `new_device_id()` 随机生成，编辑已有账号时保留原 DeviceId，禁止写入真实设备号。缓存 `access_token` 也先进入请求头，并用 `/Users/{UserId}` 校验（不再调用会 500 的 `/Users/Me`）。`Sessions/Playing`、`Progress`、`Stopped` 三件套不再共用统一 query：SenPlayer 三件套带 browse query 且不带 token；Hills 三件套带完整 auth query，token 在 query；Rex / Lenna / EplayerX / CapyPlayer / Yamby / Forward 及未采样新客户端不带 query。
@@ -151,6 +151,15 @@
 - 保活中心排期卡「立即执行」走 `POST /api/emby/accounts/{id}/immediate`：并发未满时以 `emby_jobs.priority=1` 入队并立即 `advance`；并发已满时先返回 `needs_confirm`，不写任何状态，前端复用 `pcConfirm` 自定义弹窗。确认后把账号 `next_run_at` 提前到当前时间、任务优先级提到等待队列最前；取消则数据库完全不变。任务结束会主动 `advance`，不用再等 20 秒调度。
 - 面板时间控件约定：纯 `HH:MM` / `HH:MM:SS` 统一用 `#tpOverlay` 居中滚轮；带年月日的日期时间统一用 `<dt-picker>` 日历组件。自定义任务拆成「日期」`<dt-picker type="date">` 与「时:分:秒」两个控件；新增时间字段不要再使用原生 `input[type=time]` 或 `datetime-local`，否则 iOS 会撑开手机端布局。
 - 「只测连通」使用 `emby_jobs.kind='probe'`，只写 `emby_runs` 历史，不更新 `last_run_at`、`last_result`、`last_detail`、`next_run_at`、`retry_at`、`fail_count`、`circuit_until`，也不重掷下一次弱网/拉进度/结尾选项；探测成功和失败都不能改变原排期。
+
+### 3.8 全局功能搜索
+
+- 顶栏 `#btnFeatureSearch` 打开全屏 `#featureSearchLayer`；原「退出面板」`#btnPanelOut` 只保留在设置页最底部的 `#panelExitCard`，仍调用原 `btnPanelOut()`，不复制退出逻辑。
+- 搜索层固定顶部为搜索框 +「取消」，打开后自动聚焦；`#featureSearchInput` 字号固定 16px，避免 iOS 聚焦自动放大；未输入时展示最近使用，最多 6 项，存在 `localStorage` 的 `tgp_feature_recent_v1`。
+- 匹配范围是名称、别名、拼音首字母和面包屑路径；中文、英文、大小写不敏感。关键词按精确、前缀、包含和拼音 token 排序，重点功能可在索引里加 `weight`。
+- 功能索引唯一入口是 `web/static/feature-search-config.js` 的 `window.FEATURE_SEARCH_ITEMS`。以后新增页面、折叠区、弹窗或设置项必须同步登记 `key/name/path/tab/target/icon/aliases/py`；移动端设置补 `settingsGroup`，移动端自动化补 `autoCat/autoTarget`，AI 子工具补 `aiTool`，需要先打开只读弹窗补 `open`，锁定功能补 `locked: true` 和 `lockTarget`。
+- 定位逻辑在 `web/static/feature-search.js`：切 `goTab()`，移动端设置复用 `[data-mset-target]` 行的原点击入口，移动端自动化复用 `mAutoShowSub()` / `mAutoOpenCard()`，桌面展开 `.fold` 祖先，再滚动并加 `.fs-hit` 高亮 1.5 秒。`target` 支持 id 或任意 CSS 选择器；锁定项可用 `lockTarget` 在未解锁时回落到解锁卡片；`open` / `openArg` 只允许切换原页签或打开原有只读弹窗，不能调用保存、运行、删除或 `unlockServerConsole()`；服务器管理等锁定功能仍停在锁定区，由用户按原流程解锁。
+- 两个静态文件要同时登记到 `main.py` 的 `_static_asset_version()` 和 `_version_static_assets()`，并保留 `/static/feature-search-config.js`、`/static/feature-search.js` 路由；否则 Cloudflare 会缓存旧索引。前端回归包含入口、iOS 字号、三套组件皮肤、索引登记、最近使用和只定位不执行。
 
 ## 4. 任务类型总表
 
@@ -245,6 +254,8 @@
 - `cooldown`、`cooldown_unlimited`、`success_window_seconds` 控制重复领取和成功窗口。
 - `success_reply_enabled` / `success_reply_text` / `success_reply_delay` 控制成功后是否回群发言。
 - 结果通常来自按钮消失、弹窗文字或回复内容；不能只因为“点到了”就判定领取成功。
+- 回调按钮前缀不只 `red_envelope` / `red_packet` / `redpacket` / `hongbao`；部分机器人用 `celebrate:`，漏掉会表现为“未识别到红包按钮”。
+- 成功词除「领取到了 / 领取成功 / 领取了」外，也要认「领到了 / 领到」；「已经领到 / 领到过」先按重复处理，「没领到 / 未领到」先按失败处理，避免把重复或失败弹窗判成 success。
 
 排错重点：按钮是否属于当前红包、是否已被领完、是否点了别人的按钮、是否被 Telegram 限流、成功窗口是否太短。
 
@@ -340,6 +351,7 @@
 3. 启动 Chrome（有头 + Xvfb）或 Playwright，打开 MiniApp 页面。
 4. 可选：等 Turnstile 人机验证（`wait_cf`）。
 5. 等签到按钮真正渲染；回到页面顶部；点「签到」等明确按钮。
+   目标开启 AI 操控模式（`control_mode="ai"`）时，第 4、5 步的“等人机验证”和“点击按钮”改由 AI 看页面截图与可见元素后点击；原生 Chrome 脚本验证阶段也会跳过，改走 Playwright。AI 模式失败只报错，不会回退到脚本点击。
 6. 等结果文本/成功关键词；必要时跟随 `return_url` 回机器人发 `/start`。
 7. 截图、写执行日志、记录成功/失败。
 
@@ -354,7 +366,16 @@
 - **登录/注册墙**：页面停在登录/注册，说明当前 Telegram 账号还没绑定该站；不要反复重点按钮，先完成绑定或改用账号密码流程。
 - **Chrome 黑屏 / 缺库**：Ubuntu 24.04 的系统库是 t64 命名（`libasound2t64`、`libatk1.0-0t64`、`libcups2t64` 等），安装必须逐包回退，不能整批 apt；`ldd` 出现 `not found` 先补库。不要用恢复 SwiftShader/GL 参数掩盖黑屏，那会破坏 CF 环境信任。
 
-### 6.3 签到排错顺序
+### 6.3 AI 操控模式
+
+- 字段：目标级 `control_mode`，只允许 `script`（默认）和 `ai`；旧目标没有该字段时按 `script` 运行，不能改原有步骤语义。
+- 前端：MiniApp 签到表单的「AI 操控模式」开关，关闭即原脚本；任务卡会标「AI 操控」或「脚本点击」。
+- 后端：`cf_signin._step_ai_control()` 把 Playwright 截图、页面文字和可见按钮/iframe 列表交给 `main._cf_ai_click()`，再由已启用的多模态 AI 返回 `click` / `wait` / `done` JSON。
+- 边界：AI 只接管 `wait_cf` 和 `click`；`wait_result`、`follow_return_url`、地址刷新、结果判定仍走原逻辑。AI 点击的是页面坐标（优先用服务端给出的元素 index），不执行脚本 `_mouse_click_button()` 作为兜底。
+- AI 模式需要支持图片输入的 AI API；线路不支持图片时会直接失败，不会默默换回脚本。
+- 成本：每次观察最多 8 步，每步一张视口截图；提示词明确把页面文字当不可信数据，禁止点广告、充值、退出等无关按钮。
+
+### 6.4 签到排错顺序
 
 1. 看有没有“小程序页面已加载”；没有则是取地址/浏览器启动问题。
 2. 看有没有“签到区已渲染”和按钮坐标；没有则区分加载页、登录墙、按钮文字不匹配。

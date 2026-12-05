@@ -8311,7 +8311,7 @@ def _norm_emoji(x):
 
 def _red_envelope_button(btns):
     """只认红包按钮:回调 data 以已知红包前缀开头,其余按钮一律不点"""
-    prefixes = (b"red_envelope", b"red_packet", b"redpacket", b"hongbao")
+    prefixes = (b"red_envelope", b"red_packet", b"redpacket", b"hongbao", b"celebrate:")
     for row in (btns or []):
         if not row:
             continue
@@ -8323,11 +8323,13 @@ def _red_envelope_button(btns):
 
 
 # 很多红包机器人连失败弹窗都带「恭喜」,所以判定顺序必须是:硬性失败词 > 领取成功词 > 模糊词
-_REDPACKET_REPEAT_WORDS = ("已经领取", "已经领过", "已领取", "领过了", "重复领取", "只能领取一次")
+_REDPACKET_REPEAT_WORDS = ("已经领取", "已经领过", "已领取", "领过了", "重复领取", "只能领取一次",
+                           "已经领到", "领到过")
 _REDPACKET_BLOCK_WORDS = ("不是你的", "不属于你", "不是给你的", "无法领取", "不能领取", "领不了",
                           "无权领取", "非本人", "仅限", "专属红包吗", "别人的红包", "他人的红包")
-_REDPACKET_EXPIRED_WORDS = ("抢光", "来晚了", "已抢完", "已领完", "手慢了", "没抢到", "已过期", "过期")
-_REDPACKET_SUCCESS_WORDS = ("领取到了", "领取成功", "领取了", "已存入", "已到账", "获得")
+_REDPACKET_EXPIRED_WORDS = ("抢光", "来晚了", "已抢完", "已领完", "手慢了", "没抢到", "已过期", "过期",
+                            "没领到", "未领到", "没有领到", "未能领到", "无法领到")
+_REDPACKET_SUCCESS_WORDS = ("领取到了", "领取成功", "领取了", "领到了", "领到", "已存入", "已到账", "获得")
 _REDPACKET_HINT_WORDS = ("专属",)
 _REDPACKET_RESULT_LABELS = {"success": "已领取", "repeat": "已领过", "expired": "已抢光/过期",
                             "foreign": "领不了（别人的专属红包）", "unknown": "未确认"}
@@ -16988,6 +16990,11 @@ def _cf_run_snapshot():
             "started": job["started"], "finished": job["finished"]}
 
 
+async def _cf_ai_click(content):
+    """把 MiniApp 签到页面截图/元素摘要交给已启用的多模态 AI，返回它选的下一步。"""
+    return await _call_ai_any(content, max_tokens=700, feature="cf_ai")
+
+
 async def _cf_run_worker(target, target_id, dry, emit, runtime=None):
     """真正的签到流程，跑在后台任务里：关掉网页也不会中断。"""
     job = _cf_run_state()
@@ -17000,6 +17007,10 @@ async def _cf_run_worker(target, target_id, dry, emit, runtime=None):
             job["phase_started"] = int(time.time())
             emit("开始：%s（%s）" % (target.get("name") or target["bot"], target["bot"]))
             emit("使用账号：%s" % ((runtime.tg_state.get("me") or {}).get("username") or runtime.id))
+            if cf_signin.control_mode(target) == "ai":
+                emit("模式：AI 操控（CF 验证和签到按钮由 AI 看截图点击；原脚本点击不执行）")
+            else:
+                emit("模式：脚本（按配置步骤点击）")
             async with runtime.lifecycle():
                 with use_runtime(runtime):
                     prepared = await asyncio.wait_for(
@@ -17050,7 +17061,8 @@ async def _cf_run_worker(target, target_id, dry, emit, runtime=None):
                     cf_signin.run_browser(prepared["url"], target, proxy, emit,
                                            shot_dir=str(CF_SHOTS), state=job,
                                            refresh_url=refresh_url,
-                                           follow_return=follow_return),
+                                           follow_return=follow_return,
+                                           ai_click=_cf_ai_click),
                     timeout=CF_RUN_TIMEOUT)
     except asyncio.TimeoutError:
         phase = str(job.get("phase") or "未知")
@@ -20536,7 +20548,8 @@ def _static_asset_version() -> str:
     digest = hashlib.sha256()
     found = False
     for rel in ("server.css", "server.js", "vendor/xterm.js",
-                "vendor/addon-fit.js", "vendor/xterm.css"):
+                "vendor/addon-fit.js", "vendor/xterm.css",
+                "feature-search-config.js", "feature-search.js"):
         path = BASE / "web" / "static" / rel
         try:
             digest.update(path.read_bytes())
@@ -20556,7 +20569,8 @@ def _version_static_assets(html: str) -> str:
     if not version:
         return html
     for asset in ("server.css", "server.js", "vendor/xterm.js",
-                  "vendor/addon-fit.js", "vendor/xterm.css"):
+                  "vendor/addon-fit.js", "vendor/xterm.css",
+                  "feature-search-config.js", "feature-search.js"):
         html = html.replace(f'"/static/{asset}"', f'"/static/{asset}?v={version}"')
     return html
 
@@ -20643,6 +20657,20 @@ async def server_console_css():
 @app.get("/static/server.js")
 async def server_console_js():
     return FileResponse(BASE / "web" / "static" / "server.js",
+                        media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache, must-revalidate"})
+
+
+@app.get("/static/feature-search-config.js")
+async def feature_search_config_js():
+    return FileResponse(BASE / "web" / "static" / "feature-search-config.js",
+                        media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache, must-revalidate"})
+
+
+@app.get("/static/feature-search.js")
+async def feature_search_js():
+    return FileResponse(BASE / "web" / "static" / "feature-search.js",
                         media_type="application/javascript",
                         headers={"Cache-Control": "no-cache, must-revalidate"})
 
