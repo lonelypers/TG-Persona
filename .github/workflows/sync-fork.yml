@@ -2,6 +2,7 @@ name: Sync Fork
 
 on:
   schedule:
+    # 每小时整点自动运行（注意：GitHub 定时任务在高负载时可能会有几分钟延迟）
     - cron: '0 * * * *'
   workflow_dispatch:
 
@@ -13,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Merge upstream main into fork main
-        run: gh api repos/lonelypers/TG-Persona/merge-upstream --method POST -f branch=main
+        run: |
+          gh api repos/${{ github.repository }}/merge-upstream \
+            --method POST \
+            -f branch=main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
