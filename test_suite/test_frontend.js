@@ -1457,6 +1457,24 @@ async function test(name,fn){
     ex("tgUseCustomApi=true");assert.strictEqual(ex('tgCanSubmit()'),false);
     q('#tgApiId').value='12345';q('#tgApiHash').value='custom-hash';assert.strictEqual(ex('tgCanSubmit()'),true);
   });
+  await test('当前账号使用内置 API 时无需填写凭据即可请求验证码',async()=>{
+    const oldApi=app.api,oldRender=app.renderTgCard,requests=[];
+    app.api=async(p,o)=>{requests.push([p,JSON.parse(o.body),o._account.id]);return {ok:true}};
+    app.renderTgCard=()=>{};
+    try{
+      ex("selectedAccount='default';accountEpoch++;tgAddMode=false;tgBusy=false;tgPhase='idle';tgUseCustomApi=false");
+      q('#tgApiId').value='';q('#tgApiHash').value='';q('#tgPhone').value='00000000001';
+      await ex('sendTgCode()');
+      assert.deepStrictEqual(requests,[
+        ['/api/tg/api',{mode:'builtin'},'default'],
+        ['/api/tg/send_code',{phone:'00000000001'},'default'],
+      ]);
+      assert.strictEqual(ex('tgPhase'),'code_sent');
+    }finally{
+      ex("tgPhase='idle';tgPhoneDraft='';tgLoginAccountId=''");
+      app.api=oldApi;app.renderTgCard=oldRender;
+    }
+  });
   await test('新账号扫码使用内置公共 API 并生成二维码状态',async()=>{
     const oldApi=app.api,oldRender=app.renderTgCard,oldTick=app.tgQrStartTick,oldPoll=app.tgQrPoll;let body=null,tick=0,poll=0;
     app.api=async(p,o)=>{if(p==='/api/tg/qr/start'){body=JSON.parse(o.body);return {qr_id:'q-test',image:'data:image/png;base64,AAAA',status:'waiting',expires_in:55}}throw new Error('unexpected '+p)};
@@ -1472,7 +1490,7 @@ async function test(name,fn){
     app.renderTgCard=async()=>{};app.tgQrStartTick=()=>{};app.tgQrPoll=()=>{};
     ex("selectedAccount='work';accountEpoch++;tgAddMode=false;tgUseCustomApi=true;tgApiId='';tgApiHash='';tgQrId=''");q('#tgApiId').value='12345';q('#tgApiHash').value='custom-hash';
     await ex('startTgQr()');
-    assert.strictEqual(calls[0][0],'/api/tg/api');assert.strictEqual(calls[0][1].tg_api_mode,'custom');assert.strictEqual(calls[0][1].api_id,'12345');assert.strictEqual(qrBody.api_mode,'custom');assert.strictEqual(qrBody.api_id,'12345');
+    assert.deepStrictEqual(calls[0],['/api/tg/api',{mode:'custom',api_id:'12345',api_hash:'custom-hash'}]);assert.strictEqual(qrBody.api_mode,'custom');assert.strictEqual(qrBody.api_id,'12345');
     ex("tgQrId='';tgQrStatus=''");app.api=oldApi;app.renderTgCard=oldRender;app.tgQrStartTick=oldTick;app.tgQrPoll=oldPoll;
   });
   await test('已有账号重新登录不会自动用 TG 昵称覆盖备注',async()=>{
@@ -3395,6 +3413,45 @@ async function test(name,fn){
     assert(html.includes('scroll-behavior:auto'),'全局平滑滚动会让截图和程序滚动停在上一段');
     assert(js.includes('const pageY=window.scrollY'),'列表重绘前要记录阅读位置');
     assert(js.includes('if(pageY)window.scrollTo(0,pageY)'),'列表重绘后要恢复阅读位置');
+  });
+  await test('MiniApp 切账号后旧轮询不会显示或结束新账号的运行',async()=>{
+    const requests=[],shown=[];
+    const s=vm.createContext({id:'a',epoch:1,$:element,closeCfForm(){},renderCf(){},renderCfRun:d=>shown.push(d.url),
+      accountContext:()=>({id:s.id,epoch:s.epoch}),isCurrentAccount:c=>c.id===s.id&&c.epoch===s.epoch,
+      api:(path,options)=>new Promise(resolve=>requests.push({path,options,resolve})),encodeURIComponent});
+    const call=code=>vm.runInContext(code,s);
+    call(slice('var cfData=','function cfEnvText')+slice('async function watchCfRun(','// ---------- CF 验证环境'));
+    const first=call("watchCfRun('run-a',accountContext())");
+    call("id='b';epoch++;resetCfAccountState()");
+    const second=call("watchCfRun('run-b',accountContext())");
+    assert.deepStrictEqual(requests.map(x=>[x.path,x.options._account.id]),[
+      ['/api/cf/run/status?run_id=run-a','a'],['/api/cf/run/status?run_id=run-b','b']]);
+    requests[0].resolve({job:{run_id:'run-a',running:false,url:'https://example.com/a'}});
+    assert.strictEqual(await first,null);
+    assert.strictEqual(call('cfRunPolling.runId'),'run-b');
+    requests[1].resolve({job:{run_id:'run-b',running:false,url:'https://example.com/b'}});
+    assert.strictEqual((await second).run_id,'run-b');
+    assert.deepStrictEqual(shown.filter(Boolean),['https://example.com/b']);
+  });
+  await test('AI 批量旧账号计划和迟到预览均不能提交到新账号',async()=>{
+    const writes=[];let late;
+    const plan=id=>({account_id:id,changes:[{task_id:1,fields:{name:id+' fixture'}}]});
+    const s=vm.createContext({id:'a',epoch:1,$:element,autos:[],esc:String,toast(){},confirm:()=>true,loadAutos:async()=>{},
+      accountContext:()=>({id:s.id,epoch:s.epoch}),isCurrentAccount:c=>c.id===s.id&&c.epoch===s.epoch,
+      api:async(_path,o)=>o._account.id==='b'?new Promise(resolve=>{late=resolve}):plan(o._account.id),
+      runBackground:async(path,body,options)=>{writes.push({path,body,options});return {applied:[{}]}}});
+    const call=code=>vm.runInContext(code,s);
+    call(slice('let aiBulkPlan=','function setAIUpgradeMode('));
+    call('resetAIBulkState()');element('#aiBulkText').value='Rename A';await call('previewAIBulk()');
+    call("id='b';epoch++");await call('applyAIBulk()');assert.strictEqual(writes.length,0);
+    call('resetAIBulkState()');element('#aiBulkText').value='Rename B';const pending=call('previewAIBulk()');
+    call("id='a';epoch++;resetAIBulkState()");late(plan('b'));await pending;
+    assert.strictEqual(call('aiBulkPlan'),null);
+    assert(element('#aiBulkApplyBtn').disabled);
+    element('#aiBulkText').value='Rename A';await call('previewAIBulk()');await call('applyAIBulk()');
+    assert.strictEqual(writes.length,1);
+    assert.strictEqual(writes[0].body.account_id,'a');
+    assert.strictEqual(writes[0].options._account.id,'a');
   });
   await test('AI 控制面四个标签、只读默认与直接执行开关都存在',async()=>{
     const card=html.slice(html.indexOf('id="aiAssistantCard"'),html.indexOf('<section id="tab-groups"'));
