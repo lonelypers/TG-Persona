@@ -48,6 +48,7 @@ import proxy_kernel
 import persona_features
 import emby_keepalive
 import cf_signin
+import webdav_backup
 from telethon.extensions import markdown as telethon_markdown
 from account_runtime import AIRequestScheduler
 from custom_workflow import (_has_extended_step, canonical_steps, canonical_trigger, group_matches, parse_steps,
@@ -97,7 +98,7 @@ def load_backend():
     # 只读源代码，绝不求值任何 BASE/DATA/conn/app/环境变量等顶层初始化。
     tree = ast.parse(SOURCE.read_text(encoding='utf-8'), filename=str(SOURCE))
     safe_assignments = {'SESSION_TTL', 'CAPTCHA_TTL', 'AUTH_CACHE_MAX', 'CAPTCHA_CACHE_MAX',
-                        'RL_WINDOW', 'RL_MAX', 'RL_BLOCK', 'CAPTCHA_AFTER', '_CAPTCHA_FONT', 'MAX_TEST_IMAGE',
+                        'RL_WINDOW', 'RL_MAX', 'RL_BLOCK', 'CAPTCHA_AFTER', '_CAPTCHA_FONT', 'MAX_TEST_IMAGE', 'IMAGE_RECOGNIZE_MAX_TOKENS',
                         'CF_RETRY_GAP', 'CF_MAX_TRIES', 'CF_PREPARE_TIMEOUT', 'CF_RUN_TIMEOUT',
                         'CF_HARD_TIMEOUT', 'CF_QUEUE_WAIT', 'CF_QUEUE', 'CF_SHOT_RE',
                         '_AUTO_COLS', 'RETRY_BASE', 'GLOBAL_SETTING_KEYS', 'SETTING_KEYS', 'DEFAULTS', '_TZ_FALLBACK', '_failure_context', '_LOG_GROUPS',
@@ -218,7 +219,7 @@ def load_backend():
             super().__init__(message)
     runtime = RuntimeFixture()
     names.update(get_runtime=lambda:runtime, AccountError=FixtureAccountError, AIRequestScheduler=AIRequestScheduler,
-                 diagnostics=diagnostics, ai_ops=ai_ops)
+                 diagnostics=diagnostics, ai_ops=ai_ops, webdav_backup=webdav_backup)
     code = compile(ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])), str(SOURCE), 'exec')
     # 禁止执行器读文件或创建真实数据库，即使未来代码引入意外初始化也立刻失败。
     with patch('builtins.open', side_effect=AssertionError('测试拒绝文件I/O')), \
@@ -1055,7 +1056,8 @@ class BackendBase(unittest.IsolatedAsyncioTestCase):
 
     async def test_signin_success_mask_allows_second_daily_window(self):
         aid = await self.create(name='双次签到', win_start='08:00', win_end='12:00',
-                                signin_second_enabled=1, signin_second_start='13:00', signin_second_end='14:00')
+                                signin_second_enabled=1, signin_second_start='13:00', signin_second_end='14:00',
+                                signin_window_mode='all')
         self.b['run_signin'] = AsyncMock(return_value=True)
         await self.b['_execute_auto'](aid)
         first = self.row(aid)

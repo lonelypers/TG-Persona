@@ -3719,7 +3719,7 @@ label:hover input[type="checkbox"]:not(:checked):not(:disabled)+.tick{background
         <div class="card signin-global-panel" id="signinGlobalCard" style="margin-bottom:12px">
           <div class="flex" style="gap:10px;align-items:center">
             <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="signinGlobalEnabled" style="width:auto" onchange="markSigninGlobalDirty()"> 统一执行时间（所有账号）</label>
-            <button class="ghost" type="button" aria-expanded="false" onclick="toggleSigninGlobalFields(this)">时间 ▸</button>
+            <button class="ghost" type="button" aria-expanded="false" onclick="toggleSigninGlobalFields(this)">时间与规则 ▸</button>
           </div>
           <div class="signin-global-line">
             <div class="hint" id="signinGlobalSummary">未启用 · 默认 00:05–00:41</div>
@@ -3727,7 +3727,16 @@ label:hover input[type="checkbox"]:not(:checked):not(:disabled)+.tick{background
           </div>
           <div id="signinGlobalFields" class="hidden">
             <div class="flex"><div><label for="signinGlobalStart">开始（HH:MM）</label><input type="text" id="signinGlobalStart" value="00:05" readonly onclick="openTimePicker('signinGlobalStart')" onchange="markSigninGlobalDirty()"></div><div><label for="signinGlobalEnd">结束（HH:MM）</label><input type="text" id="signinGlobalEnd" value="00:41" readonly onclick="openTimePicker('signinGlobalEnd')" onchange="markSigninGlobalDirty()"></div></div>
-            <div class="hint">在时间段内随机开始，按设置时区执行。启用后，未勾选“独立于统一签到时间”的任务，其第一时间段跟随统一窗口；任务开启的第二时间段仍独立执行。独立任务完全排除在统一窗口和统一汇总之外。所有跟随统一的任务及失败重试轮完成后只推送一条汇总；保存不会强行中断正在执行的任务。</div>
+            <label class="check" style="margin-top:10px"><input type="checkbox" id="signinGlobalSecondEnabled" onchange="markSigninGlobalDirty()"> 开启第二时间段</label>
+            <div id="signinGlobalSecondWindow" class="flex hidden"><div><label for="signinGlobalSecondStart">第二时间段开始（HH:MM）</label><input type="text" id="signinGlobalSecondStart" value="12:00" readonly onclick="openTimePicker('signinGlobalSecondStart')" onchange="markSigninGlobalDirty()"></div><div><label for="signinGlobalSecondEnd">结束（HH:MM）</label><input type="text" id="signinGlobalSecondEnd" value="12:30" readonly onclick="openTimePicker('signinGlobalSecondEnd')" onchange="markSigninGlobalDirty()"></div></div>
+            <label for="signinGlobalWindowMode" style="margin-top:10px">多时间段执行规则</label>
+            <select id="signinGlobalWindowMode" onchange="markSigninGlobalDirty()">
+              <option value="all">每个时间段各执行一次</option>
+              <option value="random">随机选一个时间段执行一次</option>
+              <option value="task">跟随单任务设置</option>
+            </select>
+            <div class="hint" id="signinGlobalModeHint">规则作用于跟随统一时间的任务及其全部有效时间段；独立任务不受影响。</div>
+            <div class="hint">在时间段内随机开始，按设置时区执行。启用后，未勾选“独立于统一签到时间”的任务，其第一时间段跟随统一窗口、第二时间段（如开启）跟随统一第二时间段；任务自身开启的第二时间段等自定义时段仍作为额外时段执行。独立任务完全排除在统一窗口和统一汇总之外。所有跟随统一的任务及失败重试轮完成后只推送一条汇总；保存不会强行中断正在执行的任务。</div>
           </div>
           <div class="hint" id="signinGlobalResult" role="status" aria-live="polite"></div>
         </div>
@@ -3805,6 +3814,13 @@ label:hover input[type="checkbox"]:not(:checked):not(:disabled)+.tick{background
             <div><label for="sSecondStart">第二时间段开始</label><input type="text" id="sSecondStart" value="12:00" readonly onclick="openTimePicker('sSecondStart')" onchange="syncSigninTaskWindows()"></div>
             <div><label for="sSecondEnd">第二时间段结束</label><input type="text" id="sSecondEnd" value="12:30" readonly onclick="openTimePicker('sSecondEnd')" onchange="syncSigninTaskWindows()"></div>
           </div>
+          <div id="sExtraWindows"></div>
+          <button class="ghost" type="button" id="sAddWindow" style="margin-top:8px" onclick="addSigninExtraWindow()">+ 添加时间段</button>
+          <label for="sWindowMode" style="margin-top:10px">多时间段执行方式</label>
+          <select id="sWindowMode" onchange="syncSigninTaskWindows()">
+            <option value="all">每个时间段各签到一次</option>
+            <option value="random">每天随机选一个时间段签到一次</option>
+          </select>
           <div class="hint" id="sWindowHint">单任务窗口：在每天时间段内随机开始。</div>
           <div class="flex field-stack">
             <div><label for="sCommandDelay">发送命令后延迟（秒）</label><input type="number" id="sCommandDelay" value="1.6" min="0" max="120" step="0.1" required></div>
@@ -4088,6 +4104,9 @@ label:hover input[type="checkbox"]:not(:checked):not(:disabled)+.tick{background
             </div>
             <label for="aiTestImagePrompt">图片识别提示词</label>
             <textarea id="aiTestImagePrompt" maxlength="2000" rows="5">你是一个高精度的验证码，图像识别和古诗填空助手。请仔细观察图片中的核心事物、场景、服装、物品或者古诗，并根据机器人题目说明给出最匹配名称或者古诗填空的字。必须且只能输出答案本身，严禁输出任何多余字符、标点符号、解释、理由或思考过程！</textarea>
+            <label for="aiTestImageMaxTokens">图片识别 Token 上限</label>
+            <input type="number" id="aiTestImageMaxTokens" min="50" max="8192" step="1" value="6000" inputmode="numeric">
+            <div class="hint">仅影响这次测试识别。实际签到任务使用内置的 6000。</div>
             <div class="flex" style="gap:8px;margin-top:8px"><button class="ghost" type="button" onclick="applyDefaultImagePrompt()">恢复默认提示词</button><div class="hint" style="margin:0;align-self:center">改坏了随时点这里还原</div></div>
             <div class="hint" id="aiTestModeHint">模型回答会直接用于签到，请让提示词要求只输出答案。图片识别仅使用 AI，不回退本地 OCR。</div>
           </div>
@@ -4917,6 +4936,17 @@ label:hover input[type="checkbox"]:not(:checked):not(:disabled)+.tick{background
             <div class="hint">每次生成完整迁移包后上传到所选账号收藏夹，本地临时文件立即删除；收藏夹只保留最近 3 份自动备份，超出时删除更旧的。附带密码会把密码以明文保存在 Telegram 收藏夹。</div>
             <div class="flex" style="margin-top:10px"><button class="btn" type="button" id="autoBackupSave" onclick="saveAutoBackup()">保存自动备份</button><button class="ghost" type="button" id="autoBackupNow" onclick="runAutoBackupNow()">立即备份</button></div>
             <div class="hint" id="autoBackupStatus" role="status" aria-live="polite"></div>
+          </div>
+          <hr style="border:0;border-top:1px solid var(--hair);margin:18px 0">
+          <h4 style="margin:0 0 8px">同步到 WebDAV（坚果云、Nextcloud 等）</h4>
+          <label class="check"><input type="checkbox" id="webdavEnabled" onchange="syncWebdavForm()"> 生成迁移包时同时上传到 WebDAV</label>
+          <div id="webdavFields">
+            <label for="webdavUrl">WebDAV 目录地址（HTTP(S)，不含账号、查询参数或片段）</label><input type="text" id="webdavUrl" placeholder="https://dav.jianguoyun.com/dav/backup" autocomplete="off">
+            <label for="webdavUsername">WebDAV 用户名（留空为匿名）</label><input type="text" id="webdavUsername" autocomplete="off">
+            <label for="webdavPassword">WebDAV 密码（留空沿用已保存）</label><input type="password" id="webdavPassword" autocomplete="new-password" placeholder="留空不修改">
+            <div class="hint">开启后，自动备份和统一上传生成的整机迁移包会再传一份到该 WebDAV 目录，Telegram 未登录时也能只靠 WebDAV 完成备份。WebDAV 上传失败不会影响 Telegram 备份成功记录，错误单独显示。上传的是同一份加密迁移包，密码仍为自动备份密码。</div>
+            <div class="flex" style="margin-top:10px"><button class="btn" type="button" id="webdavSave" onclick="saveWebdav()">保存 WebDAV</button></div>
+            <div class="hint" id="webdavStatus" role="status" aria-live="polite"></div>
           </div>
         </div>
       </div>
@@ -8417,26 +8447,86 @@ async function refreshIcons(id){
   finally{iconLibrariesBusy=false;iconsBusy=false;$('#iconsLoad').disabled=false;syncIconLibraryButtons()}
 }
 // ---------- 统一签到时间 ----------
-let signinGlobal={enabled:false,start:'00:05',end:'00:41'},signinGlobalDirty=false,signinGlobalBusy=false,signinGlobalRevision=0;
+let signinGlobal={enabled:false,start:'00:05',end:'00:41',secondEnabled:false,secondStart:'12:00',secondEnd:'12:30',mode:'all'},signinGlobalDirty=false,signinGlobalBusy=false,signinGlobalRevision=0;
+const SIGNIN_GLOBAL_MODE_CN={all:'每个时间段各执行一次',random:'随机选一个时间段执行一次',task:'跟随单任务设置'};
 function validTime(value){return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(value))}
-function toggleSigninGlobalFields(button){const box=$('#signinGlobalFields'),open=button.getAttribute('aria-expanded')!=='true';box.classList.toggle('hidden',!open);button.setAttribute('aria-expanded',String(open));button.textContent=open?'时间 ▾':'时间 ▸'}
+function toggleSigninGlobalFields(button){const box=$('#signinGlobalFields'),open=button.getAttribute('aria-expanded')!=='true';box.classList.toggle('hidden',!open);button.setAttribute('aria-expanded',String(open));button.textContent=open?'时间与规则 ▾':'时间与规则 ▸'}
 function renderSigninGlobal(){
-  if(!signinGlobalDirty){$('#signinGlobalEnabled').checked=signinGlobal.enabled;$('#signinGlobalStart').value=signinGlobal.start;$('#signinGlobalEnd').value=signinGlobal.end}
-  $('#signinGlobalSummary').textContent=(signinGlobal.enabled?'已启用 · 所有账号跟随统一 ':'未启用 · 单任务窗口生效 · 统一预设 ')+signinGlobal.start+'–'+signinGlobal.end+(signinGlobalDirty?'（有未保存修改）':'');
+  if(!signinGlobalDirty){$('#signinGlobalEnabled').checked=signinGlobal.enabled;$('#signinGlobalStart').value=signinGlobal.start;$('#signinGlobalEnd').value=signinGlobal.end;$('#signinGlobalSecondEnabled').checked=!!signinGlobal.secondEnabled;$('#signinGlobalSecondStart').value=signinGlobal.secondStart;$('#signinGlobalSecondEnd').value=signinGlobal.secondEnd;$('#signinGlobalWindowMode').value=SIGNIN_GLOBAL_MODE_CN[signinGlobal.mode]?signinGlobal.mode:'all'}
+  $('#signinGlobalSecondWindow').classList.toggle('hidden',!$('#signinGlobalSecondEnabled').checked);
+  const extra=$('#signinGlobalSecondEnabled').checked?' + 第二段 '+signinGlobal.secondStart+'–'+signinGlobal.secondEnd:'';
+  const globalMode=SIGNIN_GLOBAL_MODE_CN[signinGlobal.mode]?signinGlobal.mode:'all';
+  const rule=signinGlobal.enabled?' · '+SIGNIN_GLOBAL_MODE_CN[globalMode]:'';
+  $('#signinGlobalSummary').textContent=(signinGlobal.enabled?'已启用 · 所有账号跟随统一 ':'未启用 · 单任务窗口生效 · 统一预设 ')+signinGlobal.start+'–'+signinGlobal.end+extra+rule+(signinGlobalDirty?'（有未保存修改）':'');
+  $('#signinGlobalModeHint').textContent=globalMode==='task'?'跟随单任务：任务选“每个时间段各执行一次”就全部执行，选“每天随机选一个”就只执行一次；独立任务不受影响。':'规则作用于跟随统一时间的任务及其全部有效时间段；独立任务不受影响。';
   syncSigninWindow();
 }
 function syncSigninWindow(){
   const independent=$('#sIndependent').checked,second=$('#sSecondEnabled').checked;
   for(const id of ['sWinStart','sWinEnd'])$('#'+id).disabled=signinGlobal.enabled&&!independent;
   $('#sSecondWindow').classList.toggle('hidden',!second);
-  const first=signinGlobal.enabled&&!independent?'第一时间段跟随统一 '+signinGlobal.start+'–'+signinGlobal.end:'第一时间段使用任务窗口 '+$('#sWinStart').value+'–'+$('#sWinEnd').value;
-  const extra=second?'；第二时间段 '+$('#sSecondStart').value+'–'+$('#sSecondEnd').value:'';
-  $('#sWindowHint').textContent=first+extra+(independent?'；此任务已独立于统一时间':'');
+  const mode=$('#sWindowMode').value;
+  const follow=signinGlobal.enabled&&!independent;
+  const globalMode=SIGNIN_GLOBAL_MODE_CN[signinGlobal.mode]?signinGlobal.mode:'all';
+  const effectiveMode=follow&&globalMode!=='task'?globalMode:mode;
+  const first=follow?'第一时间段跟随统一 '+signinGlobal.start+'–'+signinGlobal.end:'第一时间段使用任务窗口 '+$('#sWinStart').value+'–'+$('#sWinEnd').value;
+  const rest=[];
+  if(follow&&signinGlobal.secondEnabled)rest.push('统一第二段 '+signinGlobal.secondStart+'–'+signinGlobal.secondEnd);
+  if(second)rest.push($('#sSecondStart').value+'–'+$('#sSecondEnd').value);
+  for(const w of signinExtraWindows)rest.push(w.start+'–'+w.end);
+  const total=1+rest.length;
+  const head=total>1?(effectiveMode==='random'?'多时间段每日随机选一个（只签一次）':'每个时间段各签一次'):'单时间段';
+  const tail=rest.length?('；'+(effectiveMode==='random'?'候选':'附加')+' '+rest.join(' / ')):'';
+  const ruleHint=follow&&globalMode!=='task'?'；当前统一规则：'+SIGNIN_GLOBAL_MODE_CN[globalMode]+'（任务设置仅在选择「跟随单任务设置」时生效）':'';
+  $('#sWindowHint').textContent=head+'：'+first+tail+ruleHint+(independent?'；此任务已独立于统一时间':'');
 }
 function syncSigninTaskWindows(){syncSigninWindow()}
+// 第三段及以后的可增删时间段
+let signinExtraWindows=[];
+function renderSigninExtraWindows(){
+  const box=$('#sExtraWindows');if(!box)return;
+  const nodes=signinExtraWindows.map((w,i)=>{
+    const wrap=document.createElement('div');wrap.className='flex';wrap.style.marginTop='6px';
+    const mk=(key,val,label)=>{
+      const cell=document.createElement('div');
+      const lab=document.createElement('label');lab.textContent=label;cell.appendChild(lab);
+      const input=document.createElement('input');input.type='text';input.value=val;input.readOnly=true;
+      input.id='sExtra'+key+i;
+      input.setAttribute('onclick',`openTimePicker('sExtra${key}${i}')`);
+      input.addEventListener('change',()=>{w[key]=input.value;syncSigninWindow()});
+      cell.appendChild(input);return cell;
+    };
+    wrap.appendChild(mk('Start',w.start,'时间段 '+(i+3)+' 开始'));
+    wrap.appendChild(mk('End',w.end,'结束'));
+    const del=document.createElement('button');del.type='button';del.className='ghost';del.style.flex='none';
+    del.textContent='删除';del.onclick=()=>{signinExtraWindows.splice(i,1);renderSigninExtraWindows();syncSigninWindow()};
+    wrap.appendChild(del);return wrap;
+  });
+  box.replaceChildren(...nodes);
+}
+function addSigninExtraWindow(){
+  if(signinExtraWindows.length>=10){toast('最多再添加 10 个时间段',1);return}
+  signinExtraWindows.push({start:'18:00',end:'19:00'});renderSigninExtraWindows();syncSigninWindow();
+}
+function signinWindowsPayload(){
+  const out=[[$('#sWinStart').value,$('#sWinEnd').value]];
+  if($('#sSecondEnabled').checked)out.push([$('#sSecondStart').value,$('#sSecondEnd').value]);
+  for(const w of signinExtraWindows)out.push([w.start,w.end]);
+  return JSON.stringify(out);
+}
+function applySigninWindowsToForm(windows){
+  const list=Array.isArray(windows)?windows:[];
+  if(list.length){$('#sWinStart').value=list[0][0];$('#sWinEnd').value=list[0][1];}
+  $('#sSecondEnabled').checked=list.length>1;
+  if(list.length>1){$('#sSecondStart').value=list[1][0];$('#sSecondEnd').value=list[1][1];}
+  signinExtraWindows=list.slice(2).map(pair=>({start:String(pair[0]),end:String(pair[1])}));
+  renderSigninExtraWindows();
+}
 function markSigninGlobalDirty(){signinGlobalDirty=true;invalidateBatchPreview();renderSigninGlobal()}
 function acceptSigninGlobalSettings(s){
-  const next={enabled:String(s.signin_global_enabled??'0')==='1',start:validTime(s.signin_global_start)?s.signin_global_start:'00:05',end:validTime(s.signin_global_end)?s.signin_global_end:'00:41'};
+  const next={enabled:String(s.signin_global_enabled??'0')==='1',start:validTime(s.signin_global_start)?s.signin_global_start:'00:05',end:validTime(s.signin_global_end)?s.signin_global_end:'00:41',
+    secondEnabled:String(s.signin_global_second_enabled??'0')==='1',secondStart:validTime(s.signin_global_second_start)?s.signin_global_second_start:'12:00',secondEnd:validTime(s.signin_global_second_end)?s.signin_global_second_end:'12:30',
+    mode:SIGNIN_GLOBAL_MODE_CN[s.signin_global_window_mode]?s.signin_global_window_mode:'all'};
   if(JSON.stringify(next)!==JSON.stringify(signinGlobal)){signinGlobal=next;invalidateBatchPreview();Object.keys(AUTO_TYPE).forEach(renderAutoList)}
   renderSigninGlobal();
 }
@@ -8444,7 +8534,11 @@ async function saveSigninGlobal(){
   if(signinGlobalBusy)return;
   const start=$('#signinGlobalStart').value,end=$('#signinGlobalEnd').value;
   if(!validTime(start)||!validTime(end))return toast('请填写有效的 HH:MM 开始和结束时间',1);
-  const body={signin_global_enabled:$('#signinGlobalEnabled').checked?'1':'0',signin_global_start:start,signin_global_end:end},c=accountContext();
+  const secondOn=$('#signinGlobalSecondEnabled').checked,secondStart=$('#signinGlobalSecondStart').value,secondEnd=$('#signinGlobalSecondEnd').value;
+  if(secondOn&&(!validTime(secondStart)||!validTime(secondEnd)))return toast('请填写有效的第二时间段 HH:MM 开始和结束时间',1);
+  const body={signin_global_enabled:$('#signinGlobalEnabled').checked?'1':'0',signin_global_start:start,signin_global_end:end,
+    signin_global_second_enabled:secondOn?'1':'0',signin_global_second_start:secondStart,signin_global_second_end:secondEnd,
+    signin_global_window_mode:$('#signinGlobalWindowMode').value},c=accountContext();
   signinGlobalRevision++;signinGlobalBusy=true;$('#signinGlobalSave').disabled=true;$('#signinGlobalResult').textContent='正在保存统一时间…';invalidateBatchPreview();
   try{
     await api('/api/settings',{method:'POST',body:JSON.stringify(body),_account:c});
@@ -8459,7 +8553,9 @@ function autoWindow(a){
   if(!['signin','signin_poem'].includes(a.type))return '不适用签到时间窗口';
   const shared=followsGlobalWindow(a),start=a.effective_win_start??(shared?signinGlobal.start:a.win_start),end=a.effective_win_end??(shared?signinGlobal.end:a.win_end);
   const windows=Array.isArray(a.effective_windows)&&a.effective_windows.length?a.effective_windows:[[start,end]];
-  return (shared?'跟随统一 ':a.signin_independent?'独立任务窗口 ':'单任务窗口 ')+windows.map(item=>String(item[0]??'--')+'–'+String(item[1]??'--')).join(' + ');
+  const mode=String(a.effective_window_mode||a.signin_window_mode||'all');
+  const modeLabel=mode==='random'&&Number(a.signin_window_count||windows.length)>1?'（每日随机一个）':'';
+  return (shared?'跟随统一 ':a.signin_independent?'独立任务窗口 ':'单任务窗口 ')+windows.map(item=>String(item[0]??'--')+'–'+String(item[1]??'--')).join(' + ')+modeLabel;
 }
 function autoUnconfirmed(a){return a.status==='unconfirmed'||a.last_result?.status==='unconfirmed'||a.last_result?.detail?.status==='unconfirmed'}
 const AUTO_KIND_CN={signin:'签到',signin_poem:'诗词签到',signin_guard:'防群验证',keepalive:'群发言保号',scheduled_register:'定时注册',link_register:'链接注册',code_register:'验证码注册',custom:'自定义任务'};
@@ -11082,7 +11178,10 @@ function editAutoItem(id){
     $('#sIsChat').checked=!!a.is_chat;
     $('#sWinStart').value=a.win_start;$('#sWinEnd').value=a.win_end;
     $('#sIndependent').checked=!!a.signin_independent;$('#sSecondEnabled').checked=!!a.signin_second_enabled;
-    $('#sSecondStart').value=a.signin_second_start||'12:00';$('#sSecondEnd').value=a.signin_second_end||'12:30';syncSigninTaskWindows();
+    $('#sSecondStart').value=a.signin_second_start||'12:00';$('#sSecondEnd').value=a.signin_second_end||'12:30';
+    $('#sWindowMode').value=a.signin_window_mode==='all'?'all':'random';
+    try{applySigninWindowsToForm(a.signin_windows?JSON.parse(a.signin_windows):null)}catch(e){applySigninWindowsToForm(null)}
+    syncSigninTaskWindows();
     $('#sCommandDelay').value=a.command_delay??1.6;$('#sButtonDelay').value=a.button_delay??2;
     $('#sResultDelay').value=a.result_delay??0;$('#sResultTimeout').value=a.result_timeout??30;
     $('#sResultMode').value=a.result_mode==='reply'?'reply':'auto';
@@ -11176,7 +11275,7 @@ function editAutoItem(id){
 function cancelAutoEdit(t){
   editAuto=null;editAutoAccount=null;if(typeof assistantFormDraft!=='undefined')assistantFormDraft=null;
   if(t==='signin'&&typeof resetSigninMessageDraft==='function')resetSigninMessageDraft();
-    ({signin:()=>{$('#sName').value='';clearSigninIcon();$('#sTarget').value='';$('#sCmd').value='';$('#sIsChat').checked=false;$('#sWinStart').value='08:00';$('#sWinEnd').value='12:00';$('#sIndependent').checked=false;$('#sSecondEnabled').checked=false;$('#sSecondStart').value='12:00';$('#sSecondEnd').value='12:30';syncSigninTaskWindows();$('#sCommandDelay').value=1.6;$('#sButtonDelay').value=2;$('#sResultDelay').value=0;$('#sResultTimeout').value=30;$('#sResultMode').value='auto';$('#sClickBtn').checked=false;$('#sBtnWrap').classList.add('hidden');$('#sBtnText').value='';$('#sBtnEmoji').value='';$('#sClicks').value=1;$('#sClickGap').value=300;$('#sRefreshButtons').value='1';$('#sButtonMode').value='script';$('#sPopupSuccess').value='';$('#sPopupFail').value='';$('#sRecognitionMode').value='none';$('#sImageAction').value='reply';$('#sImagePrompt').value=DEFAULT_SIGNIN_IMAGE_PROMPT;$('#sSourceImage').checked=true;$('#sSourceText').checked=false;signinAIProviderSel.clear();renderSigninAIProviders();syncSigninRecognitionFields();$('#sKw').value='';$('#sFw').value='';$('#sPts').value='';$('#sRetries').value=2;$('#sCancel').style.display='none'},
+    ({signin:()=>{$('#sName').value='';clearSigninIcon();$('#sTarget').value='';$('#sCmd').value='';$('#sIsChat').checked=false;$('#sWinStart').value='08:00';$('#sWinEnd').value='12:00';$('#sIndependent').checked=false;$('#sSecondEnabled').checked=false;$('#sSecondStart').value='12:00';$('#sSecondEnd').value='12:30';$('#sWindowMode').value='random';signinExtraWindows=[];renderSigninExtraWindows();syncSigninTaskWindows();$('#sCommandDelay').value=1.6;$('#sButtonDelay').value=2;$('#sResultDelay').value=0;$('#sResultTimeout').value=30;$('#sResultMode').value='auto';$('#sClickBtn').checked=false;$('#sBtnWrap').classList.add('hidden');$('#sBtnText').value='';$('#sBtnEmoji').value='';$('#sClicks').value=1;$('#sClickGap').value=300;$('#sRefreshButtons').value='1';$('#sButtonMode').value='script';$('#sPopupSuccess').value='';$('#sPopupFail').value='';$('#sRecognitionMode').value='none';$('#sImageAction').value='reply';$('#sImagePrompt').value=DEFAULT_SIGNIN_IMAGE_PROMPT;$('#sSourceImage').checked=true;$('#sSourceText').checked=false;signinAIProviderSel.clear();renderSigninAIProviders();syncSigninRecognitionFields();$('#sKw').value='';$('#sFw').value='';$('#sPts').value='';$('#sRetries').value=2;$('#sCancel').style.display='none'},
     scheduled_register:()=>{$('#trName').value='';$('#trDate').value='';$('#trTime').value='00:00';$('#trSecond').value='0';$('#trTarget').value='';$('#trCommand').value='';$('#trButton').value='';$('#trButtonMode').value='script';$('#trHistoryFirst').checked=false;$('#trClosedRetry').checked=false;$('#trClosedKeywords').value='自助注册已关闭,注册已关闭,等待开启';$('#trClosedInterval').value='5';$('#trClosedRetryFields').classList.add('hidden');$('#trTrigger').value='';$('#trReply').value='';$('#trSuccess').value='';$('#trTimeout').value=30;$('#trCancel').style.display='none'},
     grabcodes:()=>{$('#gName').value='';setAutoGroups('grabcodes','');$('#gKeywords').value='邀请码,开注,开放注册,发码';$('#gText').value='';$('#gCd').value='30';$('#gBot').value='';$('#gProbe').value='/start';$('#gPoll').value='0';pickGrabAct('reply');$('#gCancel').style.display='none'},
     link_register:()=>{$('#lkName').value='';setAutoGroups('link_register','');$('#lkButton').value='注册';$('#lkButtonMode').value='script';$('#lkReady').value='已进入注册状态';$('#lkExisting').value='无法启用续期功能';$('#lkUser').value='';$('#lkSecret').value='';$('#lkMode').value='1';$('#lkLimit').value='4';$('#lkWwait').value='3';$('#lkSuccess').value='成功';$('#lkFail').value='';$('#lkGroupReply').checked=false;$('#lkGroupReplyText').value='';$('#lkGroupReplyDelay').value='5';$('#lkGroupReplyFields').classList.add('hidden');$('#lkAiFlock').checked=false;$('#lkAiFlockMinutes').value='5';$('#lkAiFlockPrompt').value=DEFAULT_REGISTRATION_AI_FLOCK_PROMPT;setRegistrationAIFlock('lk','','');setIntegerFields('lkAiFlock',{},AI_FLOCK_LIMIT_SPECS,'ai_flock_');$('#lkAiFlockKnowledgeOnDemand').checked=false;$('#lkAiFlockFields').classList.add('hidden');$('#lkTimeout').value='30';$('#lkCancel').style.display='none'},
@@ -11950,6 +12049,7 @@ async function saveAuto(type){
       win_start:$('#sWinStart').value.trim(),win_end:$('#sWinEnd').value.trim(),click_btn:$('#sClickBtn').checked?1:0,
       signin_independent:$('#sIndependent').checked?1:0,signin_second_enabled:$('#sSecondEnabled').checked?1:0,
       signin_second_start:$('#sSecondStart').value,signin_second_end:$('#sSecondEnd').value,
+      signin_windows:signinWindowsPayload(),signin_window_mode:$('#sWindowMode').value,
       btn_text:$('#sBtnText').value.trim(),btn_emoji:$('#sBtnEmoji').value.trim(),
       click_times:+$('#sClicks').value||1,click_interval:+$('#sClickGap').value||300,
       refresh_buttons:$('#sRefreshButtons').value==='0'?0:1,button_mode:$('#sButtonMode').value,
@@ -12348,8 +12448,8 @@ async function exportConfig(selected){
 }
 
 // ---------- AI 助手：所有保存和应用均由用户确认 ----------
-const AI_TASK_FIELDS='type,name,icon_url,target,command,win_start,win_end,signin_independent,signin_second_enabled,signin_second_start,signin_second_end,scheduled_at,click_btn,btn_text,btn_emoji,button_mode,popup_success_kw,popup_fail_kw,click_times,click_interval,command_delay,button_delay,result_delay,result_timeout,result_mode,refresh_buttons,success_kw,fail_kw,points_pat,is_chat,retries,signin_captcha,signin_recognition_mode,signin_captcha_source,signin_image_prompt,signin_image_action,ai_provider_ids,ai_flock_enabled,ai_flock_minutes,ai_flock_prompt,ai_flock_knowledge_chars,groups,keywords,action,reply_text,poll_interval,custom_trigger,custom_steps,chain_retry,cooldown,cooldown_unlimited,success_window_seconds,keep_window,poem_box_wait,poem_delete_on_success,poem_guard_enabled,poem_guard_bot,poem_guard_btn_text,poem_guard_btn_emoji,poem_guard_wait,link_mode,link_limit,link_wait,existing_kw,success_reply_enabled,success_reply_text,success_reply_delay,announcement_kw,announcement_button,history_first,enabled'.split(',');
-const AI_LABELS={type:'任务类型',name:'名称',target:'目标',command:'发送指令',win_start:'开始时间',win_end:'结束时间',signin_independent:'独立于统一时间',signin_second_enabled:'开启第二时间段',signin_second_start:'第二时间段开始',signin_second_end:'第二时间段结束',scheduled_at:'计划时间',click_btn:'点击按钮',btn_text:'按钮文字',btn_emoji:'按钮表情',button_mode:'按钮处理模式',popup_success_kw:'成功弹窗关键词',popup_fail_kw:'失败弹窗关键词',command_delay:'命令后等待（秒）',button_delay:'按钮后等待（秒）',result_delay:'结果判断前延迟（秒）',result_timeout:'等待最终回复上限（秒）',result_mode:'结果判定依据',click_times:'连点次数',click_interval:'连点间隔（毫秒）',refresh_buttons:'刷新按钮状态',success_kw:'成功关键词',fail_kw:'失败关键词',retries:'额外重试次数',signin_recognition_mode:'验证处理',signin_captcha_source:'验证来源',signin_image_prompt:'图片识别提示词',signin_image_action:'图片识别动作',ai_provider_ids:'识别 API',custom_trigger:'触发条件',custom_steps:'步骤配置',reply_text:'发送内容',poll_interval:'执行间隔（秒）',chain_retry:'步骤重试次数',icon_url:'图标',enabled:'启用状态'};
+const AI_TASK_FIELDS='type,name,icon_url,target,command,win_start,win_end,signin_independent,signin_second_enabled,signin_second_start,signin_second_end,signin_windows,signin_window_mode,scheduled_at,click_btn,btn_text,btn_emoji,button_mode,popup_success_kw,popup_fail_kw,click_times,click_interval,command_delay,button_delay,result_delay,result_timeout,result_mode,refresh_buttons,success_kw,fail_kw,points_pat,is_chat,retries,signin_captcha,signin_recognition_mode,signin_captcha_source,signin_image_prompt,signin_image_action,ai_provider_ids,ai_flock_enabled,ai_flock_minutes,ai_flock_prompt,ai_flock_knowledge_chars,groups,keywords,action,reply_text,poll_interval,custom_trigger,custom_steps,chain_retry,cooldown,cooldown_unlimited,success_window_seconds,keep_window,poem_box_wait,poem_delete_on_success,poem_guard_enabled,poem_guard_bot,poem_guard_btn_text,poem_guard_btn_emoji,poem_guard_wait,link_mode,link_limit,link_wait,existing_kw,success_reply_enabled,success_reply_text,success_reply_delay,announcement_kw,announcement_button,history_first,enabled'.split(',');
+const AI_LABELS={type:'任务类型',name:'名称',target:'目标',command:'发送指令',win_start:'开始时间',win_end:'结束时间',signin_independent:'独立于统一时间',signin_second_enabled:'开启第二时间段',signin_second_start:'第二时间段开始',signin_second_end:'第二时间段结束',signin_windows:'自定义时间段',signin_window_mode:'多时间段执行方式',scheduled_at:'计划时间',click_btn:'点击按钮',btn_text:'按钮文字',btn_emoji:'按钮表情',button_mode:'按钮处理模式',popup_success_kw:'成功弹窗关键词',popup_fail_kw:'失败弹窗关键词',command_delay:'命令后等待（秒）',button_delay:'按钮后等待（秒）',result_delay:'结果判断前延迟（秒）',result_timeout:'等待最终回复上限（秒）',result_mode:'结果判定依据',click_times:'连点次数',click_interval:'连点间隔（毫秒）',refresh_buttons:'刷新按钮状态',success_kw:'成功关键词',fail_kw:'失败关键词',retries:'额外重试次数',signin_recognition_mode:'验证处理',signin_captcha_source:'验证来源',signin_image_prompt:'图片识别提示词',signin_image_action:'图片识别动作',ai_provider_ids:'识别 API',custom_trigger:'触发条件',custom_steps:'步骤配置',reply_text:'发送内容',poll_interval:'执行间隔（秒）',chain_retry:'步骤重试次数',icon_url:'图标',enabled:'启用状态'};
 const AI_RANGES={command_delay:[0,120],button_delay:[0,120],result_delay:[0,120],result_timeout:[1,300],refresh_buttons:[0,1],click_times:[1,20],click_interval:[50,3000],retries:[0,5],poll_interval:[60,7776000],click_btn:[0,1],history_first:[0,1],keep_window:[0,1],link_mode:[0,1],link_limit:[2,4],link_wait:[2,15],success_reply_enabled:[0,1],success_reply_delay:[0,300],cooldown:[0,86400],cooldown_unlimited:[0,1],success_window_seconds:[10,600],poem_box_wait:[0,120],poem_guard_wait:[0,120],poem_delete_on_success:[0,1],chain_retry:[1,5]};
 const AI_TEXT_FIELDS=['win_start','win_end','success_kw','fail_kw','btn_text','btn_emoji','command','signin_captcha_source','button_mode','scheduled_at','existing_kw','success_reply_text','announcement_kw','announcement_button','keywords','reply_text','action'];
 const AI_DIAG_FIELDS={
@@ -12538,6 +12638,7 @@ function applyDraftToForm(d){
     $('#sName').value=String(d.name||'AI 任务');$('#sTarget').value=String(d.target||'');$('#sCmd').value=String(d.command||'/start');
     $('#sIconUrl').value=typeof d.icon_url==='string'?d.icon_url:'';renderSigninIconPreview();syncSigninWindow();
     $('#sIsChat').checked=!!d.is_chat;$('#sWinStart').value=d.win_start||'08:00';$('#sWinEnd').value=d.win_end||'12:00';
+    $('#sWindowMode').value=d.signin_window_mode==='all'?'all':'random';$('#sSecondEnabled').checked=false;$('#sSecondStart').value='12:00';$('#sSecondEnd').value='12:30';signinExtraWindows=[];renderSigninExtraWindows();syncSigninTaskWindows();
     $('#sCommandDelay').value=d.command_delay??1.6;$('#sButtonDelay').value=d.button_delay??2;
     $('#sResultDelay').value=d.result_delay??0;$('#sResultTimeout').value=d.result_timeout??30;
     $('#sResultMode').value=d.result_mode==='reply'?'reply':'auto';
@@ -14760,6 +14861,7 @@ async function loadAIUsage(){
 let autoBackupBusy=false,unifiedBackupBusy=false;
 function fillBackupAccounts(select,items,value){select.replaceChildren();for(const item of items||[]){const option=document.createElement('option');option.value=item.id;option.textContent=String(item.label||item.id)+(item.logged_in?' · 在线':' · 未登录');select.appendChild(option)}select.value=value||'default'}
 function syncAutoBackupForm(){$('#autoBackupFields').classList.toggle('hidden',!$('#autoBackupEnabled').checked)}
+function syncWebdavForm(){$('#webdavFields').classList.toggle('hidden',!$('#webdavEnabled').checked)}
 function syncUnifiedBackupForm(){
   const on=$('#unifiedBackupEnabled').checked;$('#unifiedBackupFields').classList.toggle('hidden',!on);
   for(const selector of ['#autoBackupTime','#waterAiSkillUploadTime','#knowledgeUploadTime','#friendsUploadTime']){const el=$(selector);if(el)el.disabled=on}
@@ -14771,7 +14873,9 @@ async function loadAutoBackup(){
     $('#unifiedBackupEnabled').checked=!!d.unified_enabled;$('#unifiedBackupTime').value=d.unified_time||'03:30';fillBackupAccounts($('#unifiedBackupAccount'),d.accounts,d.unified_account);
     const parts=[];if(d.last_run)parts.push('上次运行：'+d.last_run);if(d.last_file)parts.push('文件：'+d.last_file);if(d.last_error)parts.push('错误：'+d.last_error);$('#autoBackupStatus').textContent=parts.join('　')||'尚未运行';
     const uparts=[];if(d.unified_last_run)uparts.push('上次统一上传：'+d.unified_last_run);if(d.unified_last_error)uparts.push('错误：'+d.unified_last_error);$('#unifiedBackupStatus').textContent=uparts.join('　')||'尚未统一上传';
-    syncAutoBackupForm();syncUnifiedBackupForm();
+    $('#webdavEnabled').checked=!!d.webdav_enabled;$('#webdavUrl').value=d.webdav_url||'';$('#webdavUsername').value=d.webdav_username||'';$('#webdavPassword').value='';$('#webdavPassword').placeholder=d.webdav_password_present?'已保存，留空不修改':'留空不修改';
+    const wparts=[];if(d.webdav_last_run)wparts.push('上次上传：'+d.webdav_last_run);if(d.webdav_last_file)wparts.push('文件：'+d.webdav_last_file);if(d.webdav_last_error)wparts.push('错误：'+d.webdav_last_error);$('#webdavStatus').textContent=wparts.join('　')||'尚未上传到 WebDAV';
+    syncAutoBackupForm();syncUnifiedBackupForm();syncWebdavForm();
   }catch(e){$('#autoBackupStatus').textContent='自动备份设置加载失败：'+e.message}
 }
 async function saveUnifiedBackup(){
@@ -14788,7 +14892,12 @@ async function saveAutoBackup(){
 }
 async function runAutoBackupNow(){
   if(autoBackupBusy)return;if(!window.confirm('立即生成整机备份并上传到所选账号收藏夹？'))return;autoBackupBusy=true;$('#autoBackupNow').disabled=true;$('#autoBackupStatus').textContent='正在生成并上传备份…';
-  try{const d=await api('/api/migration/auto-backup/run',{method:'POST',_account:accountContext()});$('#autoBackupStatus').textContent='备份完成：'+String(d.file||'')+(Number(d.removed)>0?'，清理旧备份 '+d.removed+' 份':'');await loadAutoBackup()}catch(e){$('#autoBackupStatus').textContent='备份失败：'+e.message;toast(e.message,1)}finally{autoBackupBusy=false;$('#autoBackupNow').disabled=false}
+  try{const d=await api('/api/migration/auto-backup/run',{method:'POST',_account:accountContext()});$('#autoBackupStatus').textContent='备份完成：'+String(d.file||'')+(Number(d.removed)>0?'，清理旧备份 '+d.removed+' 份':'')+(d.webdav?'，已同步 WebDAV':'');await loadAutoBackup()}catch(e){$('#autoBackupStatus').textContent='备份失败：'+e.message;toast(e.message,1)}finally{autoBackupBusy=false;$('#autoBackupNow').disabled=false}
+}
+let webdavBusy=false;
+async function saveWebdav(){
+  if(webdavBusy)return;webdavBusy=true;$('#webdavSave').disabled=true;
+  try{await api('/api/migration/webdav',{method:'PUT',body:JSON.stringify({enabled:$('#webdavEnabled').checked?1:0,url:$('#webdavUrl').value.trim(),username:$('#webdavUsername').value.trim(),password:$('#webdavPassword').value}),_account:accountContext()});$('#webdavStatus').textContent='WebDAV 设置已保存';await loadAutoBackup()}catch(e){$('#webdavStatus').textContent='保存失败：'+e.message;toast(e.message,1)}finally{webdavBusy=false;$('#webdavSave').disabled=false}
 }
 // ---------- 账号知识参考 ----------
 const OWNER_AI_FIELDS={ownerPauseEnabled:'flock_owner_pause_enabled',ownerPauseMinutes:'flock_owner_pause_minutes',ownerCorrectionEnabled:'flock_correction_enabled',ownerCorrectionKeywords:'flock_correction_keywords',ownerSummaryEnabled:'flock_summary_enabled',ownerSummaryKeywords:'flock_summary_keywords',ownerSummaryHours:'flock_summary_hours',ownerSummaryMessages:'flock_summary_messages',ownerSummaryUnlimitedEnabled:'flock_summary_unlimited',ownerDailyTotal:'flock_daily_total_tokens',ownerDailyLearning:'flock_daily_learning_tokens',ownerDailyFlock:'flock_daily_flock_tokens'};
@@ -15653,7 +15762,7 @@ function resetAccountTests(){
   captchaTestVersion++;captchaTestImage='';captchaTestBusy=false;
   if(captchaTestReader){const reader=captchaTestReader;captchaTestReader=null;try{reader.abort()}catch(e){}}
   $('#captchaTestFile').value='';resetCaptchaUploadTile();
-  $('#captchaTestResult').textContent='';$('#captchaTestBtn').disabled=true;$('#aiTestImageAction').value='reply';$('#aiTestImageOptions').value='';$('#aiTestImagePrompt').value=DEFAULT_SIGNIN_IMAGE_PROMPT;
+  $('#captchaTestResult').textContent='';$('#captchaTestBtn').disabled=true;$('#aiTestImageAction').value='reply';$('#aiTestImageOptions').value='';$('#aiTestImagePrompt').value=DEFAULT_SIGNIN_IMAGE_PROMPT;$('#aiTestImageMaxTokens').value=6000;
   aiTestProviderSel.clear();renderAITestProviders();setAITestMode('captcha');
 }
 function previewCaptchaFile(){
@@ -15700,6 +15809,8 @@ async function testCaptchaRecognition(){
   if(aiTestMode==='image'&&!prompt){result.textContent='请填写图片识别提示词';return}
   const options=aiTestMode==='image'&&$('#aiTestImageAction').value==='click'?$('#aiTestImageOptions').value.trim():'';
   if(aiTestMode==='image'&&$('#aiTestImageAction').value==='click'&&!options){result.textContent='请填写至少一个候选项';return}
+  const maxTokens=aiTestMode==='image'?Number($('#aiTestImageMaxTokens').value):6000;
+  if(aiTestMode==='image'&&(!Number.isInteger(maxTokens)||maxTokens<50||maxTokens>8192)){result.textContent='图片识别 Token 上限必须为 50 到 8192 的整数';return}
   const config=currentAIConfig();
   if((aiTestMode==='captcha'||aiTestMode==='poem')&&config.ai_enabled==='0'&&config.ocr_enabled==='0'){result.textContent='请至少启用 AI 识别或本地 OCR';return}
   if(aiTestMode==='poem'&&config.ai_enabled==='0'&&!captchaTestImage){result.textContent='请先选择有效图片';return}
@@ -15707,7 +15818,7 @@ async function testCaptchaRecognition(){
   captchaTestBusy=true;btn.disabled=true;result.textContent='正在识别…';
   try{
     const payload={image:captchaTestImage,length,mode:aiTestMode,provider_ids:[...aiTestProviderSel].join(',')};
-    if(aiTestMode==='captcha')Object.assign(payload,config);else Object.assign(payload,{prompt,options});
+    if(aiTestMode==='captcha')Object.assign(payload,config);else Object.assign(payload,{prompt,options,max_tokens:maxTokens});
     const d=await api('/api/captcha/test',{method:'POST',body:JSON.stringify(payload),_account:c});
     if(!isCurrentAccount(c)||version!==captchaTestVersion)return;
     const text=typeof d.text==='string'?d.text:'';

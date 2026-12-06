@@ -284,6 +284,8 @@ async function test(name,fn){
   await test('统一备份上传控件包含开关时间账号与手动入口',async()=>{
     const settings=html.slice(html.indexOf('<section id="tab-settings">'),html.indexOf('</main>'));
     for(const id of ['unifiedBackupEnabled','unifiedBackupTime','unifiedBackupAccount','unifiedBackupSave','unifiedBackupNow','unifiedBackupStatus'])assert(settings.includes('id="'+id+'"'));
+    for(const id of ['webdavEnabled','webdavUrl','webdavUsername','webdavPassword','webdavSave','webdavStatus'])assert(settings.includes('id="'+id+'"'));
+    assert(js.includes('function syncWebdavForm')&&js.includes('/api/migration/webdav'));
     assert(settings.includes('一条消息发送全部备份'));
     assert(settings.includes('各文件原来的单独上传时间全部失效'));
     assert(js.includes('function syncUnifiedBackupForm')&&js.includes('/api/migration/unified-backup'));
@@ -619,7 +621,7 @@ async function test(name,fn){
       for(const id of ['#sIsChat','#sClickBtn'])element(id).checked=true;element('#sRecognitionMode').value='captcha';
       let request;context.api=async(p,o)=>{request=[p,o];return {}};await run("saveAuto('signin')");
       assert.strictEqual(request[0],editing?'/api/autos/42':'/api/autos');assert.strictEqual(request[1].method,editing?'PUT':'POST');
-      const expected={type:'signin',name:'完整任务',target:'@dummy_bot',command:'/checkin',icon_url:'https://dummy.invalid/icon.png',is_chat:1,win_start:'09:00',win_end:'10:00',signin_independent:0,signin_second_enabled:0,signin_second_start:'12:00',signin_second_end:'12:30',click_btn:1,btn_text:'签到',btn_emoji:'✅',click_times:3,click_interval:500,refresh_buttons:0,button_mode:'script',popup_success_kw:'',popup_fail_kw:'',command_delay:0,button_delay:2.7,result_delay:delay,result_timeout:timeout,result_mode:'auto',success_kw:'成功',fail_kw:'明确失败',points_pat:'积分:(\\d+)',retries:0,signin_recognition_mode:'captcha',signin_image_prompt:run('DEFAULT_SIGNIN_IMAGE_PROMPT'),signin_image_action:'reply',signin_captcha_source:'image',signin_captcha:1};
+      const expected={type:'signin',name:'完整任务',target:'@dummy_bot',command:'/checkin',icon_url:'https://dummy.invalid/icon.png',is_chat:1,win_start:'09:00',win_end:'10:00',signin_independent:0,signin_second_enabled:0,signin_second_start:'12:00',signin_second_end:'12:30',signin_windows:'[["09:00","10:00"]]',signin_window_mode:'random',click_btn:1,btn_text:'签到',btn_emoji:'✅',click_times:3,click_interval:500,refresh_buttons:0,button_mode:'script',popup_success_kw:'',popup_fail_kw:'',command_delay:0,button_delay:2.7,result_delay:delay,result_timeout:timeout,result_mode:'auto',success_kw:'成功',fail_kw:'明确失败',points_pat:'积分:(\\d+)',retries:0,signin_recognition_mode:'captcha',signin_image_prompt:run('DEFAULT_SIGNIN_IMAGE_PROMPT'),signin_image_action:'reply',signin_captcha_source:'image',signin_captcha:1};
       if(editing)expected.enabled=0;assert.deepStrictEqual(JSON.parse(request[1].body),expected);
     }
   });
@@ -987,9 +989,9 @@ async function test(name,fn){
   await test('自动化 AI 测试可切换图片识别、自定义提示词并选择 API',async()=>{
     assert(html.includes('>测能力<')&&html.includes('data-ai-test-mode="captcha"')&&html.includes('data-ai-test-mode="image"')&&html.includes('data-ai-test-mode="poem"'));
     context.providerFixture=[{id:'0123456789abcdef',note:'主线路',enabled:true},{id:'aaaaaaaaaaaaaaaa',note:'停用线路',enabled:false}];run("aiProviders=providerFixture;aiTestProviderSel=new Set(['aaaaaaaaaaaaaaaa']);renderAITestProviders()");assert.strictEqual(run('aiTestProviderSel.size'),0);assert(!element('#aiTestProviders').innerHTML.includes('停用线路'));
-    selectImage();run("setAITestMode('image');aiTestProviderSel=new Set(['0123456789abcdef'])");element('#aiTestImagePrompt').value='识别并只输出物体名称';let body;
+    selectImage();run("setAITestMode('image');aiTestProviderSel=new Set(['0123456789abcdef'])");element('#aiTestImagePrompt').value='识别并只输出物体名称';element('#aiTestImageMaxTokens').value='6000';let body;
     context.api=async(_p,o)=>{body=JSON.parse(o.body);return {ok:true,text:'苹果',channel:'ai',errors:[],elapsed_ms:12}};
-    await run('testCaptchaRecognition()');assert.deepStrictEqual(body,{image:sampleImage,length:0,mode:'image',prompt:'识别并只输出物体名称',options:'',provider_ids:'0123456789abcdef'});
+    await run('testCaptchaRecognition()');assert.deepStrictEqual(body,{image:sampleImage,length:0,mode:'image',prompt:'识别并只输出物体名称',options:'',max_tokens:6000,provider_ids:'0123456789abcdef'});
     assert(element('#captchaTestResult').textContent.includes('图片答案：苹果'));assert(element('#captchaTestResult').textContent.includes('12 ms'));
     element('#aiTestImageAction').value='click';element('#aiTestImageOptions').value='苹果\n香蕉';context.api=async(_p,o)=>{body=JSON.parse(o.body);return {ok:true,text:'苹果',channel:'ai',errors:[],elapsed_ms:8}};await run('testCaptchaRecognition()');assert.strictEqual(body.options,'苹果\n香蕉');assert(element('#captchaTestResult').textContent.includes('匹配选项：苹果'));
     run("setAITestMode('captcha');aiTestProviderSel.clear()");
@@ -1751,7 +1753,7 @@ async function test(name,fn){
   });
   await test('统一设置独立POST只保存三个keys，不连带AI或其他设置',async()=>{
     ex("selectedAccount='default';accountEpoch++;signinGlobalDirty=true;signinGlobalBusy=false");q('#signinGlobalEnabled').checked=true;q('#signinGlobalStart').value='00:05';q('#signinGlobalEnd').value='00:41';q('#aiProviderKey').value='mock-unsaved-key';q('#aiProviderBase').value='mock-unsaved-base';let requests=[];
-    app.api=async(p,o)=>{requests.push([p,o]);return {ok:true}};app.loadAutos=async()=>{};await ex('saveSigninGlobal()');assert.strictEqual(requests.length,1);assert.strictEqual(requests[0][0],'/api/settings');assert.strictEqual(requests[0][1].method,'POST');assert.deepStrictEqual(JSON.parse(requests[0][1].body),{signin_global_enabled:'1',signin_global_start:'00:05',signin_global_end:'00:41'});assert.strictEqual(q('#aiProviderKey').value,'mock-unsaved-key');assert.strictEqual(q('#aiProviderBase').value,'mock-unsaved-base');assert.strictEqual(ex('signinGlobal.enabled'),true);assert(!q('#signinGlobalSave').disabled);
+    app.api=async(p,o)=>{requests.push([p,o]);return {ok:true}};app.loadAutos=async()=>{};await ex('saveSigninGlobal()');assert.strictEqual(requests.length,1);assert.strictEqual(requests[0][0],'/api/settings');assert.strictEqual(requests[0][1].method,'POST');assert.deepStrictEqual(JSON.parse(requests[0][1].body),{signin_global_enabled:'1',signin_global_start:'00:05',signin_global_end:'00:41',signin_global_second_enabled:'0',signin_global_second_start:'12:00',signin_global_second_end:'12:30',signin_global_window_mode:'all'});assert.strictEqual(q('#aiProviderKey').value,'mock-unsaved-key');assert.strictEqual(q('#aiProviderBase').value,'mock-unsaved-base');assert.strictEqual(ex('signinGlobal.enabled'),true);assert(!q('#signinGlobalSave').disabled);
   });
   await test('统一设置修改及远端变更均清旧批量预览且提示单任务暂不生效',async()=>{
     ex('batchPreview={old:true};batchSeq=100;markSigninGlobalDirty()');assert.strictEqual(ex('batchPreview'),null);assert(q('#batchApplyBtn').disabled);assert.strictEqual(ex('batchSeq'),101);
@@ -1762,10 +1764,40 @@ async function test(name,fn){
     assert(ex('autoDesc(iconTask)').includes('跟随统一 01:00–01:30'));app.windowTask={...app.iconTask,uses_global_window:true,effective_win_start:'02:00',effective_win_end:'02:10'};assert.strictEqual(ex('autoWindow(windowTask)'),'跟随统一 02:00–02:10');
     ex("signinGlobalDirty=false;acceptSigninGlobalSettings({signin_global_enabled:'0'});syncSigninWindow()");assert(!q('#sWinStart').disabled);assert.strictEqual(q('#sWinStart').value,'08:00');assert(ex('autoWindow(iconTask)').includes('单任务窗口 08:00–12:00'));
   });
+  await test('统一时间支持第二时间段并随保存提交',async()=>{
+    ex("signinGlobalDirty=false;acceptSigninGlobalSettings({signin_global_enabled:'1',signin_global_start:'00:05',signin_global_end:'00:41',signin_global_second_enabled:'1',signin_global_second_start:'12:00',signin_global_second_end:'12:30'})");
+    assert(q('#signinGlobalSecondEnabled').checked);assert(!q('#signinGlobalSecondWindow').classList.contains('hidden'));
+    assert(q('#signinGlobalSummary').textContent.includes('第二段 12:00–12:30'));
+    let saved;app.api=async(p,o)=>{if(o&&o.method==='POST'&&p==='/api/settings')saved=JSON.parse(o.body);return {ok:true}};app.loadAutos=async()=>{};
+    q('#signinGlobalSecondEnabled').checked=true;q('#signinGlobalSecondStart').value='12:05';q('#signinGlobalSecondEnd').value='12:35';ex('signinGlobalBusy=false');await ex('saveSigninGlobal()');
+    assert.strictEqual(saved.signin_global_second_enabled,'1');assert.strictEqual(saved.signin_global_second_start,'12:05');assert.strictEqual(saved.signin_global_second_end,'12:35');
+    q('#signinGlobalSecondEnabled').checked=false;assert(true);
+    ex("signinGlobalDirty=false;acceptSigninGlobalSettings({signin_global_enabled:'0',signin_global_second_enabled:'0'})");
+  });
   await test('签到第二时间段可叠加统一时间，独立开关可永久排除统一窗口',async()=>{
     ex("signinGlobal={enabled:true,start:'00:09',end:'00:28'};editAuto=null;cancelAutoEdit('signin')");q('#sName').value='AskAsh';q('#sTarget').value='@ask';q('#sCmd').value='/start';q('#sSecondEnabled').checked=true;q('#sSecondStart').value='12:09';q('#sSecondEnd').value='12:28';ex('syncSigninTaskWindows()');assert(q('#sWinStart').disabled);assert(!q('#sSecondWindow').classList.contains('hidden'));assert(q('#sWindowHint').textContent.includes('00:09–00:28')&&q('#sWindowHint').textContent.includes('12:09–12:28'));
     let body;app.api=async(_p,o)=>{body=JSON.parse(o.body);return {ok:true,id:91}};app.loadAutos=async()=>{};await ex("saveAuto('signin')");assert.strictEqual(body.signin_independent,0);assert.strictEqual(body.signin_second_enabled,1);assert.strictEqual(body.signin_second_start,'12:09');assert.strictEqual(body.signin_second_end,'12:28');
     ex("autos=[{id:91,type:'signin',name:'AskAsh',target:'@ask',command:'/start',win_start:'08:00',win_end:'12:00',signin_independent:1,signin_second_enabled:1,signin_second_start:'13:00',signin_second_end:'13:30',uses_global_window:false,effective_windows:[['08:00','12:00'],['13:00','13:30']],signin_done_slots:1,signin_total_slots:2,enabled:1}];editAutoItem(91)");assert(q('#sIndependent').checked);assert(!q('#sWinStart').disabled);assert(ex('autoWindow(autos[0])').includes('独立任务窗口 08:00–12:00 + 13:00–13:30'));assert(ex('autoDesc(autos[0])').includes('今日 1/2 次'));ex("signinGlobal={enabled:false,start:'00:05',end:'00:41'};cancelAutoEdit('signin')");
+  });
+  await test('统一执行规则三种模式可保存并回显，未知值回退全部执行',async()=>{
+    ex("signinGlobalDirty=false;acceptSigninGlobalSettings({signin_global_enabled:'1',signin_global_start:'00:05',signin_global_end:'00:41',signin_global_second_enabled:'1',signin_global_second_start:'12:00',signin_global_second_end:'12:30',signin_global_window_mode:'random'})");
+    assert.strictEqual(q('#signinGlobalWindowMode').value,'random');assert(q('#signinGlobalSummary').textContent.includes('随机选一个时间段执行一次'));assert(q('#signinGlobalModeHint').textContent.includes('全部有效时间段'));
+    let saved;app.api=async(p,o)=>{if(o&&o.method==='POST'&&p==='/api/settings')saved=JSON.parse(o.body);return {ok:true}};app.loadAutos=async()=>{};
+    q('#signinGlobalWindowMode').value='task';ex('signinGlobalBusy=false');await ex('saveSigninGlobal()');assert.strictEqual(saved.signin_global_window_mode,'task');assert.strictEqual(ex('signinGlobal.mode'),'task');assert(q('#signinGlobalModeHint').textContent.includes('跟随单任务'));
+    ex("signinGlobalDirty=false;acceptSigninGlobalSettings({signin_global_enabled:'1',signin_global_start:'00:05',signin_global_end:'00:41',signin_global_window_mode:'bad'})");assert.strictEqual(q('#signinGlobalWindowMode').value,'all');assert(q('#signinGlobalSummary').textContent.includes('每个时间段各执行一次'));
+  });
+  await test('单任务默认随机一次，已有全部执行任务保持原设置',async()=>{
+    ex("editAuto=null;cancelAutoEdit('signin')");assert.strictEqual(q('#sWindowMode').value,'random','cancelAutoEdit 默认');
+    ex("autos=[{id:42,type:'signin',name:'旧任务',target:'@dummy',command:'/sign',win_start:'08:00',win_end:'12:00',signin_window_mode:'all',enabled:0}];editAutoItem(42)");assert.strictEqual(q('#sWindowMode').value,'all','已有 all 任务');
+    ex("autos=[{id:43,type:'signin',name:'旧任务无字段',target:'@dummy',command:'/sign',win_start:'08:00',win_end:'12:00',enabled:0}];editAutoItem(43)");assert.strictEqual(q('#sWindowMode').value,'random','缺省回填 random');
+    ex("cancelAutoEdit('signin')");
+  });
+  await test('统一随机规则覆盖单任务全部执行并在表单提示当前规则',async()=>{
+    ex("signinGlobal={enabled:true,start:'00:05',end:'00:41',secondEnabled:true,secondStart:'12:00',secondEnd:'12:30',mode:'random'};editAuto=null;cancelAutoEdit('signin')");
+    q('#sSecondEnabled').checked=true;q('#sSecondStart').value='12:09';q('#sSecondEnd').value='12:28';ex('syncSigninTaskWindows()');
+    assert(q('#sWindowHint').textContent.includes('每日随机选一个'));assert(q('#sWindowHint').textContent.includes('当前统一规则：随机选一个时间段执行一次'));
+    assert(ex("autoWindow({type:'signin',uses_global_window:true,effective_win_start:'00:05',effective_win_end:'00:41',effective_windows:[['00:05','00:41']],effective_window_mode:'random',signin_window_count:2})").includes('每日随机一个'));
+    ex("signinGlobal={enabled:false,start:'00:05',end:'00:41',secondEnabled:false,secondStart:'12:00',secondEnd:'12:30',mode:'all'};cancelAutoEdit('signin')");
   });
   await test('统一时间非法HH:MM不请求，保存失败恢复按钮且不强制run或停任务',async()=>{
     let sent=0;app.api=async()=>{sent++;throw new Error('<script>mock save failure')};q('#signinGlobalStart').value='24:00';await ex('saveSigninGlobal()');assert.strictEqual(sent,0);
@@ -2816,6 +2848,8 @@ async function test(name,fn){
     await ex('saveAutoBackup()');assert.strictEqual(request[0],'/api/migration/auto-backup');assert.deepStrictEqual(JSON.parse(request[1].body),{enabled:1,time:'05:15',account:'second',caption_password:1,password:'secret123'});
     let ran=false;app.api=async(p,o)=>{if(p==='/api/migration/auto-backup/run'){ran=true;return {ok:true,file:'tg-persona-migration-1.tgp',removed:2}}return {enabled:true,time:'05:15',account:'second',caption_password:true,password_present:true,last_run:'2026-11-12 05:15',last_error:'',accounts:[{id:'default',label:'默认',logged_in:true}]}};app.window.confirm=()=>true;await ex('runAutoBackupNow()');assert(ran);assert(q('#autoBackupStatus').textContent.includes('2026-11-12 05:15'));assert(!q('#autoBackupNow').disabled);
     ex('autoBackupBusy=false');q('#autoBackupEnabled').checked=false;ex('syncAutoBackupForm()');assert(q('#autoBackupFields').classList.contains('hidden'));
+    q('#webdavEnabled').checked=true;ex('syncWebdavForm()');assert(!q('#webdavFields').classList.contains('hidden'));q('#webdavEnabled').checked=false;ex('syncWebdavForm()');assert(q('#webdavFields').classList.contains('hidden'));
+    let wreq;app.api=async(p,o)=>{if(o&&o.method==='PUT')wreq=[p,o];return {ok:true,accounts:[]}};ex('webdavBusy=false');q('#webdavEnabled').checked=true;q('#webdavUrl').value=' https://dav.example.com/dav ';q('#webdavUsername').value=' u ';q('#webdavPassword').value='secret';await ex('saveWebdav()');assert.strictEqual(wreq[0],'/api/migration/webdav');assert.deepStrictEqual(JSON.parse(wreq[1].body),{enabled:1,url:'https://dav.example.com/dav',username:'u',password:'secret'});
   });
   await test('观看保活日志有独立分类并展示账号影片和步骤',async()=>{
     const start=html.indexOf('<section id="tab-logs">'),end=html.indexOf('</section>',start),part=html.slice(start,end);
@@ -3845,7 +3879,7 @@ async function test(name,fn){
   });
   await test('原生选择框全部接入自绘智能选择器',async()=>{
     const selects=(html.match(/<select\b/g)||[]).length;
-    assert.strictEqual(selects,57,'页面原生 select 应包含消息草稿的两个选择项，共 57 个');
+    assert.strictEqual(selects,59,'页面原生 select 应包含消息草稿的两个选择项和统一执行规则，共 59 个');
     assert(html.includes('<style id="cs-select-styles">'),'缺少自绘选择器样式');
     assert(html.includes('.cs-native{position:absolute!important'),'原生 select 必须视觉隐藏但保留表单值');
     assert(html.includes('var FORCE_SHEET=new Set(['),'动态数据类 select 必须强制走底部面板');

@@ -101,7 +101,8 @@
 - `retries` 是“额外重试次数”，范围 0–5；总尝试次数为 `1 + retries`。
 - 失败退避按 60、120、240…秒递增，最高 3600 秒；Telegram `FloodWait` 优先遵守服务器要求。
 - `last_at` 只记录成功时间；失败时间、失败原因、下次重试时间分别存储，失败不会伪装成成功。
-- 签到按“当天 + 时间段槽位”记录成功掩码；一个任务可有两个签到窗口，每个窗口独立判断是否已完成。
+- 签到按“当天 + 时间段槽位”记录成功掩码；每个窗口独立判断是否已完成。任务可配置任意多个时间段（`signin_windows`，JSON `[[开始,结束],...]`，最多 12 个，每个同日 `[开始,结束)` 开始早于结束），旧的 `signin_second_*` 仍兼容。`signin_window_mode` 决定单任务执行方式：`all` 每个时间段各签一次、需要填满所有槽位；`random`（新建任务默认）每天在配置的时间段中按“任务 ID + 日期”确定性随机选一个，当天只签一次、只在被选中窗口内入队（重启不漂移、不重复）。已有任务保存的 `all` 不会被静默改成 `random`。
+- 跟随统一时间时，全局 `signin_global_window_mode` 优先于任务模式：`all`（默认）每个有效时间段各执行一次；`random` 在完整有效时间段列表中每天随机选一个执行一次；`task` 沿用任务的 `signin_window_mode`（任务 `all` 就全执行，任务 `random` 就只执行一次）。全局规则作用于统一第一/第二段与任务额外段合并后的完整列表；独立任务不受影响。
 - 批量补签走 `POST /api/autos/signin-retry`：候选只含启用中的 `signin`/`signin_poem`，今天有失败或 `unconfirmed` 记录、且今天没有成功记录；`last_at=今天` 直接跳过。日志缺失时用 `last_attempt>=今天零点` 且 `last_status in (failed,unconfirmed)` 兜底；手动停止/中断不补。排队复用 `_queue_auto(manual=True)`，因此绕过时间窗口和成功掩码。
 - 签到结果判定默认 `result_mode=auto`：除本轮新回复外，还会按 id 重新读取点击过的原消息，比较正文和内联按钮文案；只有相对点击前快照发生变化才算证据。适合成功后不弹窗、不发新消息、只把按钮改成「签到成功」的 bot。`result_mode=reply` 仅看新回复，供旧行为回退。
 - `unconfirmed` 表示“操作发出去了，但没有拿到明确成功/失败证据”，例如等待最终回复超时；这类结果不能当作成功，也不能自动无限重发。
@@ -132,6 +133,7 @@
 - 历史版本只做展示，不提供选择旧版本回溯更新。旧代码事务备份不含 `data`，数据库 schema 与依赖不能安全回退。
 - `data/backup-*` / `data/update-*` 代码备份满 6 份后，`backup_retention_loop()` 调 `updater.auto_cleanup_backups()` 保留最新 1 份；低于 6 份不动，更新/恢复持锁时 60 秒后重试。
 - 加密整机迁移按最多 20 个账号的完整结构统一计算导出与导入上限，条目数包括清单和目录。systemd 在换入目录后、写入启动标记前中断可继续；Docker 数据卷会保留完整暂存数据与回滚源，换入或回滚中断后可从完整数据重做，收尾成功后才清理。
+- 整机备份可另设一个 WebDAV 目录（`webdav_*` 设置，`webdav_backup.py` 流式 PUT 同一份加密迁移包）。自动备份和统一上传生成迁移包时，若已启用 WebDAV 会再传一份；Telegram 未登录时仅靠 WebDAV 也算备份成功。WebDAV 上传失败只写 `webdav_last_error`、不影响 Telegram 成功记录与 `auto_backup_last_error`，地址/账号/文件名在 `PUT /api/migration/webdav` 与 `webdav_backup.py` 侧校验收紧，密码只写不读。
 
 ### 3.6 面板长任务后台化
 
@@ -197,7 +199,9 @@
 - `success_kw` / `fail_kw`：成功、失败关键词；`points_pat` 积分提取正则。
 - `signin_recognition_mode`：`none` / `captcha` / `image` / `poem` / `text` / `emoji`；AI 生成只允许 `none/captcha/text/emoji`，不要生成 `image` 或 `poem`。
 - `signin_captcha_source`：仅 `captcha`/`text` 模式使用，值可为 `image`、`text` 或 `image,text`。
-- `signin_independent`：1 表示不跟随全局统一签到窗口；`signin_second_enabled` + 第二时间段用于一天两次签到。
+- `signin_independent`：1 表示不跟随全局统一签到窗口；`signin_windows` 可配置任意多个时间段，`signin_window_mode` 决定单任务 `all`（每段各签一次）或 `random`（每日随机选一段只签一次，新建默认）。旧任务的 `signin_second_enabled` + 第二时间段仍兼容。
+- 全局「统一执行时间」本身也支持第二时间段：`signin_global_second_enabled` + `signin_global_second_start/end`。跟随统一的任务会继承统一下的第一、第二时间段，任务自己的额外时段仍追加；全局第二段的时间范围在保存时同样校验同日且开始早于结束。
+- `signin_global_window_mode`：`all`（默认，每个时间段各一次）/ `random`（完整有效时间段中随机一个，每天一次）/ `task`（跟随单任务 `signin_window_mode`）。该规则仅对跟随统一的任务生效；保存后清空已排的 `signin_plans`，但不中断正在执行的任务。
 - `retries` 0–5；`enabled` 只能由用户确认后开启。
 
 新建 BOT 签到可展开「从消息建任务」。填写 Bot 用户名后，`GET /api/autos/signin-replies` 只读取当前已登录账号对应 Bot 私聊的最近 12 条消息，返回其中收到的回复正文和可见按钮文字。用户可从一条回复选成功提示，也可选同一 Bot 另一条回复里的按钮；填表保留手填命令和排期，草稿经用户保存时写入 `enabled=0`。读取和填表均不会发送消息、点击按钮或保存任务。
@@ -214,6 +218,7 @@
 - 有 `TimeoutError` 不等于“没有元素”；日志必须区分“未匹配元素”和“找到了但点击失败”。
 - 成功关键词太宽会误判；失败关键词要优先于成功关键词。
 - 验证码识别失败、Turnstile 失败、IP 信誉问题都属于“操作已到达验证层”，不是按钮定位问题。
+- 图片识别（`signin_image_prompt` / 图片识别测试）走 `recognize_image_answer`，输出 Token 上限默认 6000（`IMAGE_RECOGNIZE_MAX_TOKENS`），不再固定 200；`POST /api/captcha/test` 的 `mode=image` 可带 `max_tokens`（50–8192）单独覆盖本次测试，不影响已保存任务。
 
 ### 5.2 `signin_poem` 诗词签到
 

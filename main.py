@@ -80,6 +80,7 @@ from pydantic import BaseModel, Field
 
 import updater
 import data_migration
+import webdav_backup
 import docker_ops
 import diagnostics
 import ai_ops
@@ -450,6 +451,8 @@ def db_init(database=None):
         ("signin_second_enabled", "INTEGER DEFAULT 0"),
         ("signin_second_start", "TEXT DEFAULT '12:00'"),
         ("signin_second_end", "TEXT DEFAULT '12:30'"),
+        ("signin_windows", "TEXT DEFAULT ''"),
+        ("signin_window_mode", "TEXT DEFAULT 'random'"),
         ("signin_success_mask", "INTEGER DEFAULT 0"),
         ("signin_attempt_slot", "INTEGER DEFAULT -1"),
         ("icon_url", "TEXT DEFAULT ''"),
@@ -669,9 +672,13 @@ GLOBAL_SETTING_KEYS = {"tz", "theme", "theme_color", "ui_component", "ui_dock", 
                        "default_account_hidden", "ui_order_autos", "ui_order_settings",
                        "api_id", "api_hash",
                        "signin_global_enabled", "signin_global_start", "signin_global_end",
+                       "signin_global_second_enabled", "signin_global_second_start", "signin_global_second_end",
+                       "signin_global_window_mode",
                        "auto_backup_enabled", "auto_backup_time", "auto_backup_account",
                        "auto_backup_caption_password", "auto_backup_password",
-                       "auto_backup_last_run", "auto_backup_last_error", "auto_backup_last_file"}
+                       "auto_backup_last_run", "auto_backup_last_error", "auto_backup_last_file",
+                       "webdav_enabled", "webdav_url", "webdav_username", "webdav_password",
+                       "webdav_last_run", "webdav_last_error", "webdav_last_file"}
 
 
 def setting_db(key):
@@ -1738,6 +1745,7 @@ def _ordered_ai_providers(provider_ids=None):
 _ocr_guard = threading.Lock()
 _ai_test_lock = asyncio.Lock()
 MAX_TEST_IMAGE = 2 * 1024 * 1024
+IMAGE_RECOGNIZE_MAX_TOKENS = 6000
 DEFAULT_SIGNIN_IMAGE_PROMPT = (
     "你是一个高精度的验证码与图像识别助手。请仔细观察图片中的核心事物、场景、服装或物品，"
     "并根据机器人题目说明给出最匹配的名称。必须且只能输出答案本身，严禁输出任何多余字符、"
@@ -6822,7 +6830,7 @@ def _matched_image_option(answer, options):
     return matches[0] if len(matches) == 1 else ""
 
 
-async def recognize_image_answer(image_bytes, prompt, caption="", provider_ids=None, options=None):
+async def recognize_image_answer(image_bytes, prompt, caption="", provider_ids=None, options=None, max_tokens=IMAGE_RECOGNIZE_MAX_TOKENS):
     prompt = str(prompt or "").strip()
     if not prompt or len(prompt) > 2000:
         raise ValueError("图片识别提示词不能为空且不能超过 2000 字")
@@ -6838,7 +6846,7 @@ async def recognize_image_answer(image_bytes, prompt, caption="", provider_ids=N
         text += "\n\n只输出要回复给机器人的答案，不要解释、标点、引号或思考过程。"
     content = [{"type": "text", "text": text},
                {"type": "image_url", "image_url": {"url": "data:" + _image_mime(image_bytes) + ";base64," + base64.b64encode(image_bytes).decode("ascii")}}]
-    answer = (await _call_ai_any(content, max_tokens=200, provider_ids=provider_ids)).strip().strip('"\'').strip()
+    answer = (await _call_ai_any(content, max_tokens=max_tokens, provider_ids=provider_ids)).strip().strip('"\'').strip()
     if not answer or len(answer) > 200 or any(ord(char) < 32 and char not in "\t" for char in answer):
         raise ValueError("图片识别未返回可发送的简短答案")
     if options:
@@ -11146,20 +11154,103 @@ SIGNIN_MIN_RUN_BUDGET = 120     # 已开跑的任务至少给 120 秒完成时�
 def _global_signin_window():
     return {"enabled": get_setting("signin_global_enabled", "0") == "1",
             "start": get_setting("signin_global_start", "00:05"),
-            "end": get_setting("signin_global_end", "00:41")}
+            "end": get_setting("signin_global_end", "00:41"),
+            "second_enabled": get_setting("signin_global_second_enabled", "0") == "1",
+            "second_start": get_setting("signin_global_second_start", "12:00"),
+            "second_end": get_setting("signin_global_second_end", "12:30"),
+            "mode": _global_signin_window_mode()}
+
+
+def _global_signin_window_mode():
+    mode = str(get_setting("signin_global_window_mode", "all") or "all")
+    return mode if mode in ("all", "random", "task") else "all"
+
+
+def _global_signin_windows():
+    window = _global_signin_window()
+    windows = [(window["start"], window["end"])]
+    if window["second_enabled"]:
+        begin, finish = _win_minutes(window["second_start"]), _win_minutes(window["second_end"])
+        if begin is not None and finish is not None and begin < finish:
+            windows.append((window["second_start"], window["second_end"]))
+    return windows
+
+
+def _follows_global_signin(a):
+    window = _global_signin_window()
+    return bool(window["enabled"] and _is_signin_type(a["type"]) and not a["signin_independent"])
 
 
 def _effective_signin_window(a):
     window = _global_signin_window()
-    follows = window["enabled"] and _is_signin_type(a["type"]) and not a["signin_independent"]
+    follows = _follows_global_signin(a)
     return (window["start"], window["end"]) if follows else (a["win_start"], a["win_end"])
 
 
+def _task_signin_window_mode(a):
+    mode = str(a["signin_window_mode"] or "random")
+    return mode if mode in ("all", "random") else "random"
+
+
+def _signin_window_mode(a):
+    """Effective mode after applying the global rule; task mode remains the fallback."""
+    task_mode = _task_signin_window_mode(a)
+    if not _follows_global_signin(a):
+        return task_mode
+    global_mode = _global_signin_window_mode()
+    return task_mode if global_mode == "task" else global_mode
+
+
+def _signin_parse_windows(value):
+    """Task-configured windows as [(start, end)], invalid entries dropped."""
+    try:
+        data = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    windows = []
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, (list, tuple)) and len(item) == 2:
+                start, end = str(item[0] or "").strip(), str(item[1] or "").strip()
+                begin, finish = _win_minutes(start), _win_minutes(end)
+                if begin is not None and finish is not None and begin < finish:
+                    windows.append((start, end))
+    return windows
+
+
+def _signin_windows_raw(a):
+    """Every configured window (before the random-mode day pick)."""
+    follows = _follows_global_signin(a)
+    stored = _signin_parse_windows(a["signin_windows"]) if "signin_windows" in a.keys() else []
+    if stored:
+        own = list(stored)
+    else:
+        own = [_effective_signin_window(a)]
+        if _is_signin_type(a["type"]) and a["signin_second_enabled"]:
+            own.append((a["signin_second_start"], a["signin_second_end"]))
+    if follows:
+        # 跟随统一时间时，第一段被统一窗口替换（可含统一的第二时间段），
+        # 任务自身的第二段及之后的自定义窗口仍作为额外时段追加。
+        return _global_signin_windows() + own[1:]
+    return own
+
+
+def _signin_random_window_index(a, today):
+    """Stable per-task/day pick so restarts and later ticks agree on the window."""
+    if "id" not in a.keys():
+        return 0
+    rng = random.Random("signinwin-%s-%s" % (a["id"], today))
+    return rng.randrange(0, 1 << 30)
+
+
 def _signin_windows(a):
-    first = _effective_signin_window(a)
-    windows = [first]
-    if _is_signin_type(a["type"]) and a["signin_second_enabled"]:
-        windows.append((a["signin_second_start"], a["signin_second_end"]))
+    windows = _signin_windows_raw(a)
+    if _signin_window_mode(a) == "random" and len(windows) > 1:
+        spans = [(s, e) for s, e in windows
+                 if _win_minutes(s) is not None and _win_minutes(e) is not None
+                 and _win_minutes(s) < _win_minutes(e)]
+        if spans:
+            return [spans[_signin_random_window_index(a, now_local().strftime("%Y-%m-%d")) % len(spans)]]
     return windows
 
 
@@ -15162,6 +15253,8 @@ class AutoIn(BaseModel):
     signin_second_enabled: int = Field(0, ge=0, le=1)
     signin_second_start: str = Field("12:00", max_length=5)
     signin_second_end: str = Field("12:30", max_length=5)
+    signin_windows: str = Field("", max_length=4000)   # JSON: [["08:00","09:00"],["12:00","13:00"]]
+    signin_window_mode: str = Field("random", max_length=8)  # all=每个时段都签 random=每天随机选一个
     result_delay: float = Field(0, ge=0, le=120)  # 操作后等待多久开始判定
     result_timeout: int = Field(30, ge=1, le=300) # 轮询最终结果上限（秒）
     result_mode: str = Field("auto", max_length=16)  # auto=新回复+消息/按钮变化；reply=只看新回复
@@ -15313,6 +15406,9 @@ def _valid_auto(body: AutoIn):
         second_start, second_end = _win_minutes(body.signin_second_start), _win_minutes(body.signin_second_end)
         if second_start is None or second_end is None or second_start >= second_end:
             raise HTTPException(400, "第二时间段须为同日且开始早于结束")
+        if body.signin_window_mode not in ("all", "random"):
+            raise HTTPException(400, "多时间段执行方式只能为全部执行或每日随机一个")
+        _signin_windows_payload(body)
         mode = body.signin_recognition_mode.strip()
         if mode not in ("", "none", "captcha", "image", "poem", "text", "emoji"):
             raise HTTPException(400, "验证处理只能为不识别、验证码识别、文本验证、图片识别、古诗填空或表情顺序验证")
@@ -15446,8 +15542,33 @@ def _valid_auto(body: AutoIn):
 
 _AUTO_COLS = ("type,name,target,command,win_start,win_end,click_btn,btn_text,btn_emoji,click_times,click_interval,"
               "success_kw,fail_kw,points_pat,is_chat,retries,signin_captcha,"
-              "groups,keywords,action,reply_text,poll_interval,custom_steps,custom_trigger,chain_retry,cooldown,cooldown_unlimited,success_window_seconds,enabled,command_delay,button_delay,refresh_buttons,button_mode,popup_success_kw,popup_fail_kw,signin_independent,signin_second_enabled,signin_second_start,signin_second_end,icon_url,result_delay,result_timeout,result_mode,scheduled_at,history_first,"
+              "groups,keywords,action,reply_text,poll_interval,custom_steps,custom_trigger,chain_retry,cooldown,cooldown_unlimited,success_window_seconds,enabled,command_delay,button_delay,refresh_buttons,button_mode,popup_success_kw,popup_fail_kw,signin_independent,signin_second_enabled,signin_second_start,signin_second_end,signin_windows,signin_window_mode,icon_url,result_delay,result_timeout,result_mode,scheduled_at,history_first,"
               "link_mode,link_limit,link_wait,existing_kw,success_reply_enabled,success_reply_text,success_reply_delay,announcement_kw,announcement_button,ai_provider_ids,signin_recognition_mode,signin_image_prompt,signin_image_action,signin_captcha_source,keep_window,ai_flock_enabled,ai_flock_minutes,ai_flock_prompt,ai_flock_provider_ids,ai_flock_reaction,ai_flock_context_messages,ai_flock_message_chars,ai_flock_skill_chars,ai_flock_max_tokens,ai_flock_knowledge_chars,ai_flock_knowledge_on_demand,cc_username,cc_email,cc_last_code,signin_poem_mode,poem_box_wait,poem_delete_on_success,poem_guard_enabled,poem_guard_bot,poem_guard_btn_text,poem_guard_btn_emoji,poem_guard_wait")
+
+
+def _signin_windows_payload(body):
+    """Normalize/normalize-validate the JSON windows field written to the row."""
+    raw = str(body.signin_windows or "").strip()
+    if not raw:
+        return ""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "时间段格式不正确") from None
+    windows = []
+    if not isinstance(data, list):
+        raise HTTPException(400, "时间段格式不正确")
+    for item in data:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise HTTPException(400, "时间段格式不正确")
+        start, end = str(item[0] or "").strip(), str(item[1] or "").strip()
+        begin, finish = _win_minutes(start), _win_minutes(end)
+        if begin is None or finish is None or begin >= finish:
+            raise HTTPException(400, "每个时间段须为同日且开始早于结束")
+        windows.append([start, end])
+    if len(windows) > 12:
+        raise HTTPException(400, "时间段最多 12 个")
+    return json.dumps(windows, ensure_ascii=False, separators=(",", ":"))
 
 
 def _auto_vals(body: AutoIn, extra=None):
@@ -15472,7 +15593,8 @@ def _auto_vals(body: AutoIn, extra=None):
         body.cooldown, body.cooldown_unlimited, body.success_window_seconds,
         body.enabled, body.command_delay, body.button_delay, body.refresh_buttons, body.button_mode,
         body.popup_success_kw.strip(), body.popup_fail_kw.strip(), body.signin_independent,
-        body.signin_second_enabled, body.signin_second_start.strip(), body.signin_second_end.strip(), body.icon_url.strip(),
+        body.signin_second_enabled, body.signin_second_start.strip(), body.signin_second_end.strip(),
+        _signin_windows_payload(body), body.signin_window_mode, body.icon_url.strip(),
         body.result_delay, body.result_timeout, body.result_mode, body.scheduled_at.strip(), body.history_first,
         body.link_mode, body.link_limit, body.link_wait, body.existing_kw.strip(),
         body.success_reply_enabled, body.success_reply_text.strip(), body.success_reply_delay,
@@ -15721,6 +15843,8 @@ async def list_autos():
         output.append(dict(row, signed_today=bool(_is_signin_type(row["type"]) and required and mask == required),
             signin_done_slots=bin(mask).count("1"), signin_total_slots=len(_signin_window_spans(row)) if _is_signin_type(row["type"]) else 0,
             effective_windows=_signin_windows(row) if _is_signin_type(row["type"]) else [(start, end)],
+            effective_window_mode=_signin_window_mode(row) if _is_signin_type(row["type"]) else "",
+            signin_window_count=len(_signin_windows_raw(row)) if _is_signin_type(row["type"]) else 0,
             running=(row["id"] in _auto_runtime_state().auto_workers),
             queued=(row["id"] in _auto_runtime_state().auto_queued), last_result=results.get(row["id"]),
             uses_global_window=(_is_signin_type(row["type"]) and window["enabled"] and not row["signin_independent"]),
@@ -15808,7 +15932,9 @@ async def update_auto(aid: int, body: AutoIn):
         ("signin_independent", body.signin_independent),
         ("signin_second_enabled", body.signin_second_enabled),
         ("signin_second_start", body.signin_second_start.strip()),
-        ("signin_second_end", body.signin_second_end.strip())))
+        ("signin_second_end", body.signin_second_end.strip()),
+        ("signin_windows", _signin_windows_payload(body)),
+        ("signin_window_mode", body.signin_window_mode)))
     if schedule_changed:
         set_setting("signin_summary_day", "")
     _reset_auto_schedule(aid, clear_success=changed)
@@ -17773,6 +17899,8 @@ SETTING_KEYS = ["tz", "log_keep_days", "cooldown", "delay", "ignore_bots", "api_
                 "flock_enabled", "flock_count", "flock_minutes", "flock_pool", "task_concurrency",
                 "water_ai_enabled", "water_ai_groups", "water_ai_start", "water_ai_end", "water_ai_prompt",
                 "signin_global_enabled", "signin_global_start", "signin_global_end",
+                "signin_global_second_enabled", "signin_global_second_start", "signin_global_second_end",
+                "signin_global_window_mode",
                 "auto_backup_enabled", "auto_backup_time", "auto_backup_account",
                 "auto_backup_caption_password", "auto_backup_last_run", "auto_backup_last_error",
                 "auto_backup_last_file"]
@@ -17781,6 +17909,8 @@ DEFAULTS = {"cooldown": "20", "delay": "1.0 3.0", "ignore_bots": "1", "theme": "
             "water_ai_enabled": "0", "water_ai_groups": "", "water_ai_start": "09:00", "water_ai_end": "22:00",
             "water_ai_prompt": DEFAULT_AI_FLOCK_PROMPT,
             "signin_global_enabled": "0", "signin_global_start": "00:05", "signin_global_end": "00:41",
+            "signin_global_second_enabled": "0", "signin_global_second_start": "12:00", "signin_global_second_end": "12:30",
+            "signin_global_window_mode": "all",
             "auto_backup_enabled": "0", "auto_backup_time": "04:30", "auto_backup_account": "default",
             "auto_backup_caption_password": "0", "auto_backup_last_run": "", "auto_backup_last_error": "",
             "auto_backup_last_file": "",
@@ -18366,26 +18496,37 @@ async def update_settings(body: dict):
         name = str(body.get("tz") or "").strip()
         if name and not tz_valid(name):
             raise HTTPException(400, f"时区无效:{name}(例: Asia/Shanghai)")
-    global_keys = ("signin_global_enabled", "signin_global_start", "signin_global_end")
+    global_keys = ("signin_global_enabled", "signin_global_start", "signin_global_end",
+                   "signin_global_second_enabled", "signin_global_second_start", "signin_global_second_end",
+                   "signin_global_window_mode")
     if any(key in body for key in global_keys):
         previous = {key: get_setting(key, DEFAULTS[key]) for key in global_keys}
         values = dict(previous)
         for key in global_keys:
             if key in body:
                 value = body[key]
-                if key == "signin_global_enabled":
+                if key in ("signin_global_enabled", "signin_global_second_enabled"):
                     if value is True or value == 1 or value == "1":
                         value = "1"
                     elif value is False or value == 0 or value == "0":
                         value = "0"
                     else:
                         raise HTTPException(400, "统一签到开关只能为 0 或 1")
+                elif key == "signin_global_window_mode":
+                    value = str(value or "").strip()
+                    if value not in ("all", "random", "task"):
+                        raise HTTPException(400, "统一执行规则只能为每个时间段各一次、随机一个时间段或跟随单任务设置")
                 elif not isinstance(value, str):
                     raise HTTPException(400, "统一时间格式应为 HH:MM")
                 values[key] = str(value).strip()
         start, end = _win_minutes(values["signin_global_start"]), _win_minutes(values["signin_global_end"])
         if start is None or end is None or start >= end:
             raise HTTPException(400, "统一签到窗口须同日开始早于结束")
+        if values["signin_global_second_enabled"] == "1":
+            s_start = _win_minutes(values["signin_global_second_start"])
+            s_end = _win_minutes(values["signin_global_second_end"])
+            if s_start is None or s_end is None or s_start >= s_end:
+                raise HTTPException(400, "统一签到第二时间段须同日开始早于结束")
         root = get_root_db()
         if root.in_transaction:
             raise HTTPException(409, "数据库正在写入，请稍后保存统一时间")
@@ -19993,6 +20134,7 @@ class CaptchaTestInput(AITestSettings):
     prompt: str = Field(DEFAULT_SIGNIN_IMAGE_PROMPT, max_length=2000)
     provider_ids: str = Field("", max_length=1024)
     options: str = Field("", max_length=4000)
+    max_tokens: int = Field(IMAGE_RECOGNIZE_MAX_TOKENS, ge=50, le=8192)
 
 
 def _test_ai_settings(body):
@@ -20047,7 +20189,8 @@ async def test_captcha_recognition(body: CaptchaTestInput):
             started = time.perf_counter()
             try:
                 text = await recognize_image_answer(image, body.prompt, provider_ids=body.provider_ids,
-                                                    options=_image_options(body.options))
+                                                    options=_image_options(body.options),
+                                                    max_tokens=body.max_tokens)
                 return {"ok": True, "text": text, "channel": "ai", "errors": [],
                         "elapsed_ms": int((time.perf_counter() - started) * 1000)}
             except Exception as error:
@@ -21000,6 +21143,41 @@ async def _prune_skill_study_uploads(runtime, keep=3):
     return await _delete_saved_messages(stale, "学习/风格备份")
 
 
+def _webdav_target():
+    """Configured WebDAV mirror (url, username, password) or None when disabled."""
+    if get_setting("webdav_enabled", "0") != "1":
+        return None
+    return (str(get_setting("webdav_url", "") or ""),
+            str(get_setting("webdav_username", "") or ""),
+            str(get_setting("webdav_password", "") or ""))
+
+
+async def _upload_webdav(package):
+    """Best-effort mirror of the migration package to a WebDAV directory.
+
+    A failed WebDAV mirror never invalidates the Telegram backup that already
+    succeeded; the error is only recorded for the settings page.
+    """
+    target = _webdav_target()
+    if target is None:
+        return None
+    url, username, password = target
+    stamp = _beijing_now().strftime("%Y-%m-%d %H:%M")
+    try:
+        await asyncio.get_running_loop().run_in_executor(
+            None, lambda: webdav_backup.upload(url, username, password, package, package.name))
+    except Exception as error:
+        set_setting("webdav_last_error", _safe_ai_error(error)[:300])
+        set_setting("webdav_last_run", stamp)
+        log.warning("WebDAV 备份失败：%s", _safe_ai_error(error))
+        return False
+    set_setting("webdav_last_run", stamp)
+    set_setting("webdav_last_file", package.name)
+    set_setting("webdav_last_error", "")
+    log.info("WebDAV 备份完成：%s", package.name)
+    return True
+
+
 async def _run_auto_backup(trigger="manual"):
     """Create a full migration package, upload it to the chosen account, then clean up."""
     if trigger != "manual" and get_setting("unified_backup_enabled", "0") == "1":
@@ -21014,6 +21192,7 @@ async def _run_auto_backup(trigger="manual"):
     if runtime is None or runtime.db is None or runtime.storage_error:
         raise ValueError("自动备份账号不存在或数据不可用")
     note_password = get_setting("auto_backup_caption_password", "0") == "1"
+    webdav = _webdav_target() is not None
     if _migration_busy() or _migration_lock.locked():
         raise ValueError("有任务或系统更新正在运行，稍后再执行自动备份")
     async with _migration_lock:
@@ -21023,19 +21202,28 @@ async def _run_auto_backup(trigger="manual"):
             package, work = await asyncio.get_running_loop().run_in_executor(
                 None, lambda: data_migration.create_package(
                     BASE, DATA, account_ids, updater.current_version(), password))
-            async with runtime.lifecycle():
-                if runtime.client is None or runtime.tg_state.get("phase") != "ready":
-                    raise ValueError("自动备份账号未登录，无法上传收藏夹")
-                caption = "TG-Persona 自动整机备份 " + _beijing_now().strftime("%Y-%m-%d %H:%M")
-                if note_password:
-                    caption += "\n迁移包密码：" + password
-                await runtime.client.send_file("me", str(package), force_document=True, caption=caption)
-                removed = await _safe_prune(runtime, "自动备份", _prune_remote_backups)
+            removed = 0
+            uploaded_tg = False
+            if runtime is not None and runtime.client is not None and runtime.tg_state.get("phase") == "ready":
+                async with runtime.lifecycle():
+                    if runtime.client is None or runtime.tg_state.get("phase") != "ready":
+                        raise ValueError("自动备份账号未登录，无法上传收藏夹")
+                    caption = "TG-Persona 自动整机备份 " + _beijing_now().strftime("%Y-%m-%d %H:%M")
+                    if note_password:
+                        caption += "\n迁移包密码：" + password
+                    await runtime.client.send_file("me", str(package), force_document=True, caption=caption)
+                    removed = await _safe_prune(runtime, "自动备份", _prune_remote_backups)
+                uploaded_tg = True
+            elif not webdav:
+                raise ValueError("自动备份账号未登录，无法上传收藏夹")
+            uploaded_webdav = await _upload_webdav(package) if webdav else None
+            if not uploaded_tg and uploaded_webdav is not True:
+                raise ValueError("自动备份上传失败：" + (get_setting("webdav_last_error") or "未知错误"))
             set_setting("auto_backup_last_run", _beijing_now().strftime("%Y-%m-%d %H:%M"))
             set_setting("auto_backup_last_file", package.name)
             set_setting("auto_backup_last_error", "")
-            log.info("自动整机备份完成：%s，清理旧备份 %s 份", package.name, removed)
-            return {"ok": True, "file": package.name, "removed": removed}
+            log.info("自动整机备份完成：%s，清理旧备份 %s 份，WebDAV=%s", package.name, removed, uploaded_webdav)
+            return {"ok": True, "file": package.name, "removed": removed, "webdav": uploaded_webdav}
         except Exception as error:
             set_setting("auto_backup_last_error", _safe_ai_error(error)[:300])
             set_setting("auto_backup_last_run", _beijing_now().strftime("%Y-%m-%d %H:%M"))
@@ -21124,6 +21312,11 @@ async def _run_unified_backup(trigger="manual"):
                            "friends": await _safe_prune(runtime, "friends 导出", _prune_friends_uploads)}
                 if package is not None:
                     removed["backup"] = await _safe_prune(runtime, "自动备份", _prune_remote_backups)
+            uploaded_webdav = None
+            if package is not None and _webdav_target() is not None:
+                uploaded_webdav = await _upload_webdav(package)
+                if uploaded_webdav:
+                    uploaded.append("WebDAV")
             now_text = _beijing_now().strftime("%Y-%m-%d %H:%M")
             set_setting("unified_backup_last_run", now_text)
             set_setting("unified_backup_last_error", "")
@@ -21450,8 +21643,42 @@ async def get_auto_backup():
             "unified_account": get_setting("unified_backup_account", "default"),
             "unified_last_run": get_setting("unified_backup_last_run", ""),
             "unified_last_error": get_setting("unified_backup_last_error", ""),
+            "webdav_enabled": get_setting("webdav_enabled", "0") == "1",
+            "webdav_url": get_setting("webdav_url", ""),
+            "webdav_username": get_setting("webdav_username", ""),
+            "webdav_password_present": bool(str(get_setting("webdav_password", "") or "")),
+            "webdav_last_run": get_setting("webdav_last_run", ""),
+            "webdav_last_error": get_setting("webdav_last_error", ""),
+            "webdav_last_file": get_setting("webdav_last_file", ""),
             "accounts": [{"id": aid, "label": rt.label, "logged_in": rt.tg_state.get("phase") == "ready"}
-                         for aid, rt in account_registry.accounts.items()]}
+                         for aid, rt in account_registry.accounts.items()]} 
+
+
+class WebDAVInput(BaseModel):
+    enabled: int = Field(0, ge=0, le=1)
+    url: str = Field("", max_length=2048)
+    username: str = Field("", max_length=256)
+    password: str = Field("", max_length=256)
+
+
+@app.put("/api/migration/webdav")
+async def update_webdav(body: WebDAVInput):
+    url = body.url.strip()
+    if body.enabled or url:
+        try:
+            webdav_backup.collection_url(url)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
+    if bool(body.username) != bool(body.password or str(get_setting("webdav_password", "") or "")):
+        raise HTTPException(400, "WebDAV 用户名和密码必须同时填写")
+    set_setting("webdav_enabled", str(int(body.enabled)))
+    set_setting("webdav_url", url)
+    set_setting("webdav_username", body.username)
+    if body.password:
+        set_setting("webdav_password", body.password)
+    elif not body.username:
+        set_setting("webdav_password", "")
+    return {"ok": True}
 
 
 class AutoBackupInput(BaseModel):
