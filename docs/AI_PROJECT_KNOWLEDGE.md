@@ -386,6 +386,10 @@
    - 地址兼容：`RequestWebView` 返回的签名地址可能只有 `tgWebAppData`、没有 `tgWebAppThemeParams`；`_signed_url()` 会通过 `ensure_theme_params()` 补一份中性浅色主题（不参与签名）。使用 `@telegram-apps/sdk` 的小程序（如 Nebula）缺少该字段会直接判 launch params 非法并显示 Oops。
    - 浏览器桥：Playwright 启动时注入最小 `window.TelegramWebviewProxy.postEvent`。没有它时 SDK 初始化会抛 `UnknownEnvError`，页面路由进入 Oops，签到按钮不会渲染；原生 WebView 已有该对象时不覆盖。
 4. 可选：等 Turnstile 人机验证（`wait_cf`）。
+   - 点勾选框走 `app/human_mouse.py`：光标位置跨点击保留，路径是「贝塞尔 + 最小加加速度偏斜 + 1~3Hz 低频抖动 + 小概率过冲回修」，按距离采样、坐标取整，按下 65~135ms、点完移开几像素。不要改回 `page.mouse.move(..., steps=N)` 的三段直线：那会在同一瞬间把所有点发完，是最容易识别的写法。
+   - 点击节奏：静默 `click_after`（默认 40 秒）后最多 3 次，每次间隔 3.4~6.2 秒，落点在勾选框内换点；不要再写成每 2 秒连点同一像素。`wait_cf` 默认窗口 60 秒，正好容纳三次尝试。
+   - 诊断走 `app/cf_diag.py`：采集浏览器指纹（`navigator.webdriver`、WebGL 渲染器、插件数、时区、UA 与 `platform` 是否一致）、Turnstile 控件与挑战状态、点击坐标/耗时/走位点数、`challenges.cloudflare.com` 与 `/cdn-cgi/challenge-platform/` 的 403/429。`notes` 是确定性人话结论，`line` 是卡片上一行摘要；原始事实同时写 `data/logs/diagnostic.jsonl`（事件 `cf_turnstile`）和诊断包，面板只渲染人话，技术细节折叠在「技术信息」里。
+   - 导出：`GET /api/cf/{id}/diag.zip` 打包 `诊断报告.md`、`diagnostics.json` 和本次截图；没有诊断记录时返回 404。AI 排错的证据里带 `diag`，提示词要求先用普通人能懂的话说卡在哪一步，术语放括号里解释。
 5. 等签到按钮真正渲染；回到页面顶部；点「签到」等明确按钮。
    目标开启 AI 操控模式（`control_mode="ai"`）时，第 4、5 步的“等人机验证”和“点击按钮”改由 AI 看页面截图与可见元素后点击；原生 Chrome 脚本验证阶段也会跳过，改走 Playwright。AI 模式失败只报错，不会回退到脚本点击。
 6. 等结果文本/成功关键词；必要时跟随 `return_url` 回机器人发 `/start`。
@@ -414,6 +418,8 @@
 - 前端：MiniApp 签到表单的「AI 操控模式」开关，关闭即原脚本；任务卡会标「AI 操控」或「脚本点击」。
 - 后端：`cf_signin._step_ai_control()` 把 Playwright 截图、页面文字和可见按钮/iframe 列表交给 `main._cf_ai_click()`，再由已启用的多模态 AI 返回 `click` / `wait` / `done` JSON。
 - 边界：AI 只接管 `wait_cf` 和 `click`；`wait_result`、`follow_return_url`、地址刷新、结果判定仍走原逻辑。AI 点击的是页面坐标（优先用服务端给出的元素 index），不执行脚本 `_mouse_click_button()` 作为兜底。
+- 点击执行：AI 给的坐标会交给 `_human_click_at(source="ai")`，和脚本模式共用同一套拟人轨迹（贝塞尔路径、悬停微调、65~135ms 按压、点完移开），轨迹本身失败才退回 `page.mouse.click()` 并在诊断里记 `ai_click_error`。验证页的「开始验证」入口按钮同样走拟人轨迹（`source=portal`）。
+- 诊断口径：AI 模式在诊断对象里记 `mode=ai`，`analyze()` 按模式出结论（「AI 自己点了 N 次没通过」「AI 没点到验证框」「AI 没看到验证控件」），不会套用脚本模式的措辞；`wait_cf` 交给 AI 后补采 Turnstile 状态、token 和 `cf_clearance`。
 - AI 模式需要支持图片输入的 AI API；线路不支持图片时会直接失败，不会默默换回脚本。
 - 成本：每次观察最多 8 步，每步一张视口截图；提示词明确把页面文字当不可信数据，禁止点广告、充值、退出等无关按钮。
 
@@ -463,7 +469,7 @@
 
 AI 排障入口覆盖全部自动化任务、MiniApp/CF 签到和观看保活。复杂类型（尤其 CC 抢注）可能只给分析、不给可直接回写的配置建议。任何建议都必须通过前端和后端的按类型白名单。 多条建议可逐条应用：已应用项保留并标记为「已应用」，未应用项继续显示；每次只提交当前字段，应用后同步刷新任务卡，不会因为点了一条就把其余建议清空。 排障结果按账号和任务暂存在 `sessionStorage`，保留 1 小时；收起/重开任务卡、切页或刷新页面后会自动恢复分析和已应用状态，任务指纹变化时只读展示并禁用应用。
 
-CF/MiniApp 签到使用独立接口 `/api/cf/{id}/diagnose`，证据来自 `cf_last` 的最近一次执行和全部步骤；观看保活使用 `/api/emby/accounts/{id}/diagnose`，证据来自当前账号和最多 200 次 `emby_runs`。两者都不看同账号其它任务。CF 卡在 Turnstile 时只解释出口 IP/风控，不建议绕过；观看保活 401/403 只解释鉴权，不换设备身份或凭据。三类 AI 排障和 AI 建任务都不设置输出 Token 上限，也不截断分析、理由、错误文案或证据字数，实际长度由服务商/模型上限决定；不要再把“分析最多多少字”“最多几条建议”写进提示词。排障失败时前端会 toast 并滚动到错误块，失败原因不再只藏在详情底部。
+CF/MiniApp 签到使用独立接口 `/api/cf/{id}/diagnose`，证据来自 `cf_last` 的最近一次执行、全部步骤和 `diag`（人话结论 + 指纹 + 控件状态 + 点击记录）；签到卡执行详情先给人话诊断（「这次卡在哪」+ 彩色结论），技术事实折叠，原始日志仍完整保留在日志文件和诊断包里；观看保活使用 `/api/emby/accounts/{id}/diagnose`，证据来自当前账号和最多 200 次 `emby_runs`。两者都不看同账号其它任务。CF 卡在 Turnstile 时只解释出口 IP/风控，不建议绕过；观看保活 401/403 只解释鉴权，不换设备身份或凭据。三类 AI 排障和 AI 建任务都不设置输出 Token 上限，也不截断分析、理由、错误文案或证据字数，实际长度由服务商/模型上限决定；不要再把“分析最多多少字”“最多几条建议”写进提示词。排障失败时前端会 toast 并滚动到错误块，失败原因不再只藏在详情底部。
 
 排障结果下方有「继续追问」对话窗口，自动化任务、CF/MiniApp 和观看保活三类都有。首轮排障会生成一个临时 `chat_id`，服务端在内存保留首轮脱敏证据和结论 1 小时；用户追问时把历史消息一并带回 `/api/ai/diagnose/chat`，AI 结合原始证据回答。对话只存在内存，不写数据库，服务重启或超过 1 小时后提示重新排障。追问只解释和分析，不自动修改配置。
 

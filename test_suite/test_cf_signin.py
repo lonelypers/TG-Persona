@@ -1,6 +1,7 @@
 """MiniApp 签到（小程序 + 可选 Turnstile）：配置与载荷的纯逻辑，不联网、不起浏览器。"""
 import asyncio
 import json
+import random
 import tempfile
 import time
 import unittest
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 from pathlib import Path
 
 from app import cf_signin
+from app import cf_diag, human_mouse
 from app import web_signin_browser
 from app.account_runtime import get_runtime, use_runtime
 from test_backend import load_backend
@@ -895,7 +897,7 @@ class TurnstileWaitTests(unittest.TestCase):
             calls['enabled_checks'] += 1
             return calls['enabled_checks'] >= enabled_at
 
-        async def fake_click(page, log):
+        async def fake_click(page, log, attempt=0):
             calls['click'].append(time.monotonic() - start)
             return True
 
@@ -1209,12 +1211,47 @@ class TurnstileClickTests(unittest.TestCase):
     def test_click_attempts_are_capped_at_three(self):
         page = object()
         click = AsyncMock(return_value=False)
-        with patch.object(cf_signin, '_turnstile_state', AsyncMock(return_value=('none', ''))),              patch.object(cf_signin, '_confirm_enabled', AsyncMock(return_value=False)),              patch.object(cf_signin, '_any_confirm_button', AsyncMock(return_value=('', None))),              patch.object(cf_signin, '_click_turnstile', click),              patch.object(cf_signin.asyncio, 'sleep', AsyncMock()):
+        clock = {'now': 0.0}
+
+        def fake_clock():
+            clock['now'] += 0.4
+            return clock['now']
+
+        with patch.object(cf_signin, '_turnstile_state', AsyncMock(return_value=('wait', ''))), \
+                patch.object(cf_signin, '_turnstile_token', AsyncMock(return_value='')), \
+                patch.object(cf_signin, '_confirm_enabled', AsyncMock(return_value=False)), \
+                patch.object(cf_signin, '_any_confirm_button', AsyncMock(return_value=('', None))), \
+                patch.object(cf_signin, '_click_turnstile', click), \
+                patch.object(cf_signin.time, 'monotonic', fake_clock), \
+                patch.object(cf_signin.asyncio, 'sleep', AsyncMock()):
             ready = asyncio.run(cf_signin._wait_confirm_ready(
                 page, {'confirm': '立即签到'}, lambda message: None,
-                timeout=0.05, click_after=0, min_none=99, need_button=True))
+                timeout=45, click_after=0, min_none=99, need_button=True))
         self.assertFalse(ready)
+        # 不管跑多久最多点三次；节奏由 next_click 控制，不再每轮循环都戳一下。
         self.assertEqual(click.await_count, 3)
+
+    def test_retry_gap_is_seconds_not_every_loop(self):
+        page = object()
+        click = AsyncMock(return_value=True)
+        clock = {'now': 0.0}
+
+        def fake_clock():
+            clock['now'] += 0.2
+            return clock['now']
+
+        with patch.object(cf_signin, '_turnstile_state', AsyncMock(return_value=('wait', ''))), \
+                patch.object(cf_signin, '_turnstile_token', AsyncMock(return_value='')), \
+                patch.object(cf_signin, '_confirm_enabled', AsyncMock(return_value=False)), \
+                patch.object(cf_signin, '_any_confirm_button', AsyncMock(return_value=('', None))), \
+                patch.object(cf_signin, '_click_turnstile', click), \
+                patch.object(cf_signin.time, 'monotonic', fake_clock), \
+                patch.object(cf_signin.asyncio, 'sleep', AsyncMock()):
+            asyncio.run(cf_signin._wait_confirm_ready(
+                page, {'confirm': '立即签到'}, lambda message: None,
+                timeout=8, click_after=0, min_none=99, need_button=True))
+        # 8 秒窗口内按 3.4~6.2 秒间隔只可能点两次以内，绝不会每轮都点。
+        self.assertLessEqual(click.await_count, 2)
 
 
 class CfBudgetTests(unittest.TestCase):
@@ -1608,7 +1645,7 @@ class NoFakePassTests(unittest.TestCase):
             async def fake_any(page, target):
                 return "", None
 
-            async def fake_click(page, log):
+            async def fake_click(page, log, attempt=0):
                 calls["n"] += 1
                 return False
 
@@ -1700,7 +1737,7 @@ class AutoSignTests(unittest.TestCase):
             async def fake_any(page, target):
                 return '', None
 
-            async def fake_click(page, log):
+            async def fake_click(page, log, attempt=0):
                 return False
 
             async def fake_enabled(page, text):
@@ -2180,3 +2217,292 @@ class FollowReturnWiringTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm:
             asyncio.run(cf_signin._step_follow_return_url({}, None, '@bot', lambda *_: None))
         self.assertIn('回调', str(cm.exception))
+
+
+class HumanMouseTests(unittest.TestCase):
+    """拟人轨迹的纯逻辑：不启浏览器，只验几何与时间是否合理。"""
+
+    def test_path_ends_on_target_with_integer_coords(self):
+        rng = random.Random(7)
+        points = human_mouse.build_path((100, 100), (300, 220), rng=rng, viewport=(1366, 900))
+        self.assertGreaterEqual(len(points), 16)
+        for point in points:
+            self.assertIsInstance(point['x'], int)
+            self.assertIsInstance(point['y'], int)
+            self.assertGreater(point['dt'], 0)
+        self.assertLessEqual(abs(points[-1]['x'] - 300), 1)
+        self.assertLessEqual(abs(points[-1]['y'] - 220), 1)
+
+    def test_path_is_not_a_straight_line(self):
+        rng = random.Random(11)
+        points = human_mouse.build_path((60, 300), (360, 300), rng=rng, viewport=(1366, 900))
+        # 直线的话所有点的 y 都等于 300；有弯度和抖动就一定会有偏离。
+        self.assertTrue(any(abs(point['y'] - 300) >= 1 for point in points))
+
+    def test_path_stays_inside_viewport(self):
+        rng = random.Random(3)
+        points = human_mouse.build_path((-40, 40), (1300, 860), rng=rng, viewport=(1366, 900))
+        for point in points:
+            self.assertGreaterEqual(point['x'], 1)
+            self.assertLessEqual(point['x'], 1364)
+            self.assertGreaterEqual(point['y'], 1)
+            self.assertLessEqual(point['y'], 898)
+
+    def test_total_duration_is_human_scale(self):
+        rng = random.Random(5)
+        points = human_mouse.build_path((100, 100), (600, 400), rng=rng, viewport=(1366, 900))
+        total = sum(point['dt'] for point in points)
+        self.assertGreater(total, 0.3)
+        self.assertLess(total, 2.6)
+
+    def test_short_distance_still_emits_one_point(self):
+        rng = random.Random(2)
+        points = human_mouse.build_path((200, 200), (200.5, 200.5), rng=rng)
+        self.assertEqual(len(points), 1)
+        self.assertEqual((points[0]['x'], points[0]['y']), (200, 200))
+
+    def test_cursor_keeps_position_across_clicks(self):
+        class FakeMouse:
+            def __init__(self):
+                self.events = []
+
+            async def move(self, x, y):
+                self.events.append((x, y))
+
+            async def down(self):
+                self.events.append('down')
+
+            async def up(self):
+                self.events.append('up')
+
+        class FakePage:
+            def __init__(self):
+                self.mouse = FakeMouse()
+
+        async def run():
+            page = FakePage()
+            cursor = human_mouse.Cursor(random.Random(9)).reset()
+            await cursor.click(page, 400, 300, viewport=(1366, 900))
+            first_end = (cursor.x, cursor.y)
+            before = len(page.mouse.events)
+            await cursor.click(page, 160, 220, viewport=(1366, 900))
+            return page, first_end, before
+
+        page, first_end, before = asyncio.run(run())
+        self.assertIn('down', page.mouse.events)
+        self.assertIn('up', page.mouse.events)
+        # 第二次点击的第一跳必须接着上次的位置走，不能直接落到目标。
+        second_start = page.mouse.events[before]
+        self.assertNotEqual(second_start, (160, 220))
+        self.assertLess(abs(second_start[0] - first_end[0]), 80)
+        self.assertLess(abs(second_start[1] - first_end[1]), 80)
+
+
+class CfDiagTests(unittest.TestCase):
+    """诊断：确定性的人话结论 + 可导出的报告。"""
+
+    def _collect(self, facts, expected=None):
+        diag = cf_diag.new({'name': '测试站', 'bot': '@bot'})
+
+        class FakePage:
+            async def evaluate(self, *_args, **_kwargs):
+                return facts
+
+        asyncio.run(cf_diag.collect(FakePage(), diag, expected or {}))
+        return diag
+
+    def test_webdriver_flag_is_reported_as_bad(self):
+        diag = self._collect({'webdriver': True, 'ua': 'Mozilla/5.0 (X11; Linux)',
+                              'platform': 'Linux x86_64', 'plugins': 3})
+        levels = [item['level'] for item in diag['notes']]
+        self.assertIn('bad', levels)
+        self.assertTrue(any('webdriver' in item['text'] for item in diag['notes']))
+
+    def test_ua_platform_mismatch_is_flagged(self):
+        diag = self._collect({'ua': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+                              'platform': 'Linux x86_64', 'plugins': 3, 'webdriver': False})
+        self.assertTrue(any('系统' in item['text'] and item['level'] == 'bad'
+                            for item in diag['notes']))
+
+    def test_interactive_challenge_is_flagged(self):
+        diag = self._collect({'ua': 'Mozilla/5.0 (X11; Linux)', 'platform': 'Linux x86_64',
+                              'plugins': 3, 'challengeStage': True, 'widgetIframes': 0})
+        self.assertTrue(diag['turnstile']['interactive'])
+        self.assertTrue(any('交互式' in item['text'] for item in diag['notes']))
+
+    def test_clicks_without_token_reads_like_a_person(self):
+        diag = self._collect({'ua': 'Mozilla/5.0 (X11; Linux)', 'platform': 'Linux x86_64',
+                              'plugins': 3, 'widgetIframes': 1})
+        cf_diag.click(diag, {'x': 300, 'y': 200, 'press_ms': 90}, attempt=1)
+        cf_diag.click(diag, {'x': 301, 'y': 201, 'press_ms': 96}, attempt=2)
+        cf_diag.analyze(diag)
+        self.assertIn('点了 2 次', ' '.join(item['text'] for item in diag['notes']))
+        self.assertIn('没通过', diag['line'])
+        self.assertTrue(diag['line'])
+
+    def test_clearance_and_token_become_ok_notes(self):
+        diag = cf_diag.new({})
+        cf_diag.token(diag, 900, True)
+        cf_diag.analyze(diag)
+        levels = [item['level'] for item in diag['notes']]
+        self.assertIn('ok', levels)
+
+    def test_compact_drops_heavy_state_but_keeps_notes(self):
+        diag = self._collect({'ua': 'x' * 400, 'platform': 'Linux', 'plugins': 3})
+        cf_diag.analyze(diag)
+        small = cf_diag.compact(diag)
+        self.assertLessEqual(len(small['facts'].get('ua', '')), 160)
+        self.assertIn('notes', small)
+        self.assertEqual(small.get('states'), [])
+
+    def test_export_zip_contains_report_and_json(self):
+        import io
+        import zipfile
+        diag = self._collect({'ua': 'Mozilla/5.0', 'platform': 'Linux', 'plugins': 3})
+        cf_diag.analyze(diag)
+        payload = cf_diag.build_zip(diag, {'name': '测试站', 'bot': '@bot'},
+                                    [{'t': '10:00:00', 'msg': '开始'}], [], None,
+                                    {'最近一次结果': '失败'})
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            names = archive.namelist()
+            self.assertIn('诊断报告.md', names)
+            self.assertIn('diagnostics.json', names)
+            report = archive.read('诊断报告.md').decode('utf-8')
+        self.assertIn('一句话结论', report)
+        self.assertIn('执行步骤', report)
+
+    def test_evidence_for_ai_is_trimmed(self):
+        diag = self._collect({'ua': 'x' * 400, 'platform': 'Linux', 'webdriver': False,
+                              'plugins': 3, 'widgetIframes': 1})
+        cf_diag.click(diag, {'x': 10, 'y': 20}, attempt=1)
+        cf_diag.analyze(diag)
+        evidence = cf_diag.evidence(cf_diag.compact(diag), lambda text: str(text)[:120])
+        self.assertLessEqual(len(evidence['facts']['ua']), 120)
+        self.assertIn('notes', evidence)
+        self.assertIn('turnstile', evidence)
+
+class AiControlMouseTests(unittest.TestCase):
+    """AI 操控模式：点哪里由 AI 定，但这一下必须还是人手的轨迹，并且记进诊断。"""
+
+    def _page(self, viewport=True):
+        page = SimpleNamespace(
+            mouse=SimpleNamespace(move=AsyncMock(), down=AsyncMock(), up=AsyncMock(),
+                                  click=AsyncMock()),
+            wait_for_timeout=AsyncMock(),
+            evaluate=AsyncMock(return_value=[]),
+        )
+        if viewport:
+            page.viewport_size = {'width': 1280, 'height': 800}
+        return page
+
+    def test_ai_click_goes_through_human_trajectory(self):
+        page = self._page()
+        diag = cf_diag.new({'name': '测试站', 'bot': '@bot'})
+        cf_signin.set_diag(diag)
+        snapshot = {'width': 1000, 'height': 800,
+                    'items': [{'index': 0, 'kind': 'cf', 'text': '验证', 'x': 0.5, 'y': 0.5}]}
+        decisions = [json.dumps({'action': 'click', 'index': 0, 'reason': '先点验证框'})]
+
+        async def fake_ai(_content):
+            return decisions.pop(0) if decisions else json.dumps({'action': 'done'})
+
+        try:
+            with patch.object(cf_signin, '_ai_scroll_to_cf', AsyncMock(return_value=None)), \
+                    patch.object(cf_signin, '_ai_snapshot', AsyncMock(return_value=snapshot)), \
+                    patch.object(cf_signin, '_ai_screenshot_b64', AsyncMock(return_value='')), \
+                    patch.object(cf_signin, '_page_text', AsyncMock(return_value='签到成功')), \
+                    patch.object(cf_signin, '_hit_success', Mock(return_value=True)):
+                text = asyncio.run(cf_signin._step_ai_control(
+                    page, {'name': '测试站'}, 'wait_cf', '', fake_ai,
+                    lambda message: None))
+        finally:
+            cf_signin.set_diag(None)
+        self.assertEqual(text, '签到成功')
+        page.mouse.down.assert_awaited()
+        page.mouse.up.assert_awaited()
+        page.mouse.click.assert_not_awaited()
+        clicked = diag['clicks'][0]
+        self.assertEqual(clicked['source'], 'ai')
+        self.assertGreater(int(clicked.get('press_ms') or 0), 0)
+        self.assertEqual(clicked['label'], '验证')
+
+    def test_ai_failure_falls_back_to_plain_click(self):
+        page = self._page(viewport=False)
+        page.mouse.down.side_effect = RuntimeError('boom')
+        page.evaluate = AsyncMock(return_value=[])
+        diag = cf_diag.new({})
+        cf_signin.set_diag(diag)
+        decisions = [json.dumps({'action': 'click', 'x': 0.4, 'y': 0.6})]
+
+        async def fake_ai(_content):
+            return decisions.pop(0) if decisions else json.dumps({'action': 'done'})
+
+        try:
+            with patch.object(cf_signin, '_ai_scroll_to_cf', AsyncMock(return_value=None)), \
+                    patch.object(cf_signin, '_ai_snapshot', AsyncMock(
+                        return_value={'width': 1000, 'height': 800, 'items': []})), \
+                    patch.object(cf_signin, '_ai_screenshot_b64', AsyncMock(return_value='')), \
+                    patch.object(cf_signin, '_page_text', AsyncMock(return_value='签到成功')), \
+                    patch.object(cf_signin, '_hit_success', Mock(return_value=True)):
+                asyncio.run(cf_signin._step_ai_control(
+                    page, {'name': '测试站'}, 'wait_cf', '', fake_ai, lambda message: None))
+        finally:
+            cf_signin.set_diag(None)
+        page.mouse.click.assert_awaited_once_with(400, 480)
+        self.assertTrue(any(item.get('name') == 'ai_click_error'
+                            for item in diag['events']))
+
+    def test_portal_button_uses_human_trajectory(self):
+        logs = []
+        page = SimpleNamespace(
+            evaluate=AsyncMock(side_effect=[
+                {'labels': ['开始验证'], 'hint': True},
+                None,
+                {'x': 300, 'y': 400},
+            ]),
+            mouse=SimpleNamespace(move=AsyncMock(), down=AsyncMock(), up=AsyncMock(),
+                                  click=AsyncMock()),
+            viewport_size={'width': 1280, 'height': 800},
+        )
+        diag = cf_diag.new({})
+        cf_signin.set_diag(diag)
+        try:
+            clicked = asyncio.run(cf_signin._click_verify_portal(page, logs.append))
+        finally:
+            cf_signin.set_diag(None)
+        self.assertTrue(clicked)
+        page.mouse.down.assert_awaited()
+        page.mouse.click.assert_not_awaited()
+        self.assertEqual(diag['clicks'][0]['source'], 'portal')
+
+
+class AiModeDiagTests(unittest.TestCase):
+    """AI 模式的说法要和脚本模式区分开，不能把“AI 没点到”说成“没出现控件”。"""
+
+    def test_ai_mode_clicks_without_token_read_like_ai(self):
+        diag = cf_diag.new({})
+        cf_diag.set_mode(diag, 'ai')
+        cf_diag.click(diag, {'x': 300, 'y': 200, 'press_ms': 90}, attempt=1, source='ai')
+        cf_diag.analyze(diag)
+        texts = ' '.join(item['text'] for item in diag['notes'])
+        self.assertIn('AI 自己点了 1 次', texts)
+        self.assertTrue(diag['line'].startswith('AI 点了 1 次'))
+        self.assertEqual(cf_diag.compact(diag)['mode'], 'ai')
+        self.assertEqual(cf_diag.evidence(diag)['mode'], 'ai')
+
+    def test_ai_mode_without_clicks_says_ai_missed_widget(self):
+        diag = cf_diag.new({})
+        cf_diag.set_mode(diag, 'ai')
+        diag['facts'] = {'widgetIframes': 1}
+        cf_diag.analyze(diag)
+        self.assertIn('AI 没点到', diag['line'])
+        self.assertTrue(any('AI 这一轮一次都没点成验证框' in item['text']
+                            for item in diag['notes']))
+
+    def test_script_mode_keeps_original_wording(self):
+        diag = cf_diag.new({})
+        cf_diag.set_mode(diag, 'script')
+        cf_diag.click(diag, {'x': 1, 'y': 2}, attempt=1)
+        cf_diag.analyze(diag)
+        self.assertIn('点了 1 次', diag['line'])
+        self.assertNotIn('AI', diag['line'])
