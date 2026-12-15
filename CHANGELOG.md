@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2.9.36 · 2026-12-15
+
+### 修复
+- 整机迁移后「面板显示未登录、点登录又提示会话在另一处被接管」不再卡死：服务器（`AuthKeyDuplicated` / `AuthKeyUnregistered` / `SessionRevoked` / 账号注销）明确作废过的那份 `tg.session` 会被自动备份到 `data/session_backup/<账号>-<时间>/` 并移走，再用一份干净的 session 重新登录。旧机已经重置也要这么做——同一份 session 被两个 IP 同时连过之后，Telegram 会永久作废这把 auth key，留着文件只会让每次发验证码都撞同一句报错。
+- 触发点：发送验证码前按会话自检结果预判、`ensure_client` 连接时报作废错误、发码阶段才暴露作废，三处都会自动重置并重试一次；扫码登录落地前也会先备份旧会话。面板发码成功时若发生过重置，会提示「旧会话已被 Telegram 作废，已备份并重置」。
+- 新增 `POST /api/tg/session/reset`：手动备份并重置当前账号会话，比直接删 `tg.session` 安全（会留副本）。
+
+### 说明
+- 本版包含此前几次静默更新：AI 操控模式的点击接入拟人轨迹与诊断口径区分、AI 排错不再因模型只回人话而失败、任务级 WebGL 伪装开关（默认关）、`chrome.runtime` 指纹补齐、AI 模式先等 Turnstile 控件真正渲染再点击。
+
 ## 2.9.35 · 2026-12-15
 
 ### 修复
@@ -15,6 +25,8 @@
 - AI 模式的诊断口径单独区分：诊断对象记 `mode=ai`，结论改成「AI 自己点了 N 次没通过」「AI 没点到验证框」「AI 没看到验证控件」，不再误报成脚本模式的说法；AI 模式点完会补采 Turnstile 状态、token 与 `cf_clearance`。
 - MiniApp 签到的「浏览器环境」新增「WebGL 伪装」开关，按任务单独开、默认关闭：开启后用 SwiftShader 提供 WebGL，并在页面加载前把 `WEBGL_debug_renderer_info`、`VENDOR`/`RENDERER` 换成常见集显标识（Win 报 Intel UHD + D3D11、macOS 报 Apple Metal、Android 报 Adreno、其他 Linux 报 Mesa Intel），页面不再读到“没有 WebGL”或 SwiftShader。老任务字段缺失时按关闭处理，启动参数和注入脚本保持原样。
 - 诊断对 WebGL 的说法更具体：建不出上下文时提示可以打开 WebGL 伪装，已开伪装且仍是软件渲染时只说明“显卡名已替换”，不再一律当成可疑指纹。
+- AI 操控模式不再对着没渲染的 Turnstile 盲点：`wait_cf` 交给 AI 之前先等控件真正到位（CDP 框、challenge iframe、`data-sitekey`、`window.turnstile` 任一出现），最多 25 秒；每次真的要落点击前再确认一遍，控件没到就不点、只记 `ai_click_skipped` 并继续观察，不会再出现「点了 2 次但 `widgetIframes=0`」这种白点。
+- 诊断补一条更准的结论：目标本来就需要过 CF、却全程没有控件（`widgetIframes=0` 且 `sitekey` 为空）时，直接说明「不是点歪，是控件没加载出来」，不再让人往轨迹或点击位置上猜。
 - 补上 `chrome.runtime` 指纹：Playwright 的 Chromium 里 `window.chrome` 一直非空但没有 `runtime`，原来那句 `window.chrome = window.chrome || {runtime:{}}` 永远不生效，诊断里长期挂着「没有 chrome.runtime（hasChrome=false）」。现在加载前无条件补齐真实的 `chrome.runtime`（`id` 未定义、`connect/sendMessage` 抛真实报错、`getManifest` 返空、`getURL` 走 `chrome-extension://invalid/`、事件对象带三个标准方法）和 `chrome.app`。
 - 「AI 排错」如果回答被上游截断，会在末尾补一句提示可以点「追问」继续，不再停在半句话上。
 - 修「AI 排错」点了报「AI 没有返回有效任务 JSON」：排障输出先按严格 JSON 读，读不动就自动剥代码块、捞出 `analysis` 正文，实在只有一段人话时直接用这段人话作为结论，不再把这个当失败弹回去。

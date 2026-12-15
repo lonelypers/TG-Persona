@@ -417,6 +417,7 @@
 - 字段：目标级 `control_mode`，只允许 `script`（默认）和 `ai`；旧目标没有该字段时按 `script` 运行，不能改原有步骤语义。
 - 前端：MiniApp 签到表单的「AI 操控模式」开关，关闭即原脚本；任务卡会标「AI 操控」或「脚本点击」。
 - 后端：`cf_signin._step_ai_control()` 把 Playwright 截图、页面文字和可见按钮/iframe 列表交给 `main._cf_ai_click()`，再由已启用的多模态 AI 返回 `click` / `wait` / `done` JSON。
+- 控件就绪：`wait_cf` 进入 AI 之前先 `_wait_turnstile_widget()` 等 Turnstile 真的渲染（CDP 框 / challenge iframe / `data-sitekey` / `window.turnstile` 任一），最多 25 秒；每次落点击前再用 `_turnstile_widget_ready()` 确认一次，控件没到就跳过这次点击（诊断事件 `ai_click_skipped`，reason=widget_not_ready），不要对着弹窗空白区域盲点。
 - 边界：AI 只接管 `wait_cf` 和 `click`；`wait_result`、`follow_return_url`、地址刷新、结果判定仍走原逻辑。AI 点击的是页面坐标（优先用服务端给出的元素 index），不执行脚本 `_mouse_click_button()` 作为兜底。
 - 点击执行：AI 给的坐标会交给 `_human_click_at(source="ai")`，和脚本模式共用同一套拟人轨迹（贝塞尔路径、悬停微调、65~135ms 按压、点完移开），轨迹本身失败才退回 `page.mouse.click()` 并在诊断里记 `ai_click_error`。验证页的「开始验证」入口按钮同样走拟人轨迹（`source=portal`）。
 - 诊断口径：AI 模式在诊断对象里记 `mode=ai`，`analyze()` 按模式出结论（「AI 自己点了 N 次没通过」「AI 没点到验证框」「AI 没看到验证控件」），不会套用脚本模式的措辞；`wait_cf` 交给 AI 后补采 Turnstile 状态、token 和 `cf_clearance`。
@@ -433,6 +434,13 @@
 - 关闭（默认）：`GL_ARGS` 保持空，不加任何 GL 参数，也不注入 WebGL 脚本。历史上全局强制 SwiftShader 曾让部分站点更容易挂，所以不能改回默认开启。
 - 开启：启动参数追加 `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`（原生和 Playwright 两条路径都加），Playwright 上下文额外注入 `webgl_spoof_js()`，把 `37445/37446`（UNMASKED_VENDOR/RENDERER）和 `7936/7937`（VENDOR/RENDERER）替换成按 UA 选的常见显卡标识；原生阶段无法在加载前注入脚本，只加参数。
 - 诊断：`expected["webgl_spoof"]` 会告诉 `cf_diag._judge_fingerprint()` 当前是否开了伪装；没建出 WebGL 上下文时结论会提示「可以在任务里打开 WebGL 伪装」，已开且仍在软件渲染时只说「显卡名已替换」，不再报 bad。
+
+### 6.3.3 会话自愈（AuthKeyDuplicated 等）
+
+- 判死错误：`AuthKeyDuplicatedError`、`AuthKeyUnregisteredError`、`SessionRevokedError`、`UserDeactivatedError`、`UserDeactivatedBanError`（常量 `_SESSION_ROTATE_ERRORS`）。同一份 session 被两个 IP 同时连过，Telegram 会永久作废 auth key，之后任何登录都报「会话被别处接管」。
+- 自愈：`_reset_dead_session()` 断开客户端 → `_rotate_session_files()` 把 `tg.session*` 备份到 `data/session_backup/<账号>-<时间>/` → 回到未登录。调用点：`ensure_client` 连接异常、`tg_send_code` 发码前预判与发码异常重试、扫码落地前；手动入口 `POST /api/tg/session/reset`。
+- 不要在会话作废时反复点登录或反复发码：保留旧文件只会一直撞同一堵墙；也不要直接 `rm tg.session`，要留备份便于事后确认。
+- 迁移相关：整机迁移请直接搬 `data/`（或走加密迁移包）；「导出当前账号全部配置」只包含自动化任务，不含 Emby 观看保活账号（那些在账号级 `config.db` 的 `emby_accounts` 表里）。
 
 ### 6.4 签到排错顺序
 
@@ -535,7 +543,7 @@ AI 风格学习的记忆蒸馏默认 1600 Token，截断时用 3 倍预算重试
 
 同一 `chat_id` 内保留最近 40 条消息，问答、巡检、代维都会把此前的 user/assistant 消息注入提示词，追问不会丢失上文。输入框可发送最多 4 张 PNG/JPG/WebP 截图，单张不超过 6MB；图片存入 `data/ops-images/`，只保留 24 小时，后台每小时清理过期文件，读取对话时也会过滤过期图片。空窗口的快捷示例保持不变，输入框占位文案是「发送消息，寻求AI帮助」。聊天请求在服务端以 `ai_ops_jobs` 后台任务执行：`POST /api/ai/ops/chat/jobs` 立即返回 `job_id`，前端轮询 `GET /api/ai/ops/jobs/{job_id}`；离开浏览器、切后台或锁屏不会中断服务端任务，重新打开面板会从最后一次对话的 `job` 字段恢复轮询；如果任务已经失败，会直接显示失败原因。面板进程重启时，遗留的 `running` 任务会标记为 `error`（「面板重启，后台任务已中断，请重新发送」），不会无限等待。
 
-面板内已写明大致资源占用，回答容量问题时以这里为准：问答复用面板进程，额外内存约 0；巡检 psutil 额外内存 <10MB、磁盘约 2–5MB；代维的面板侧约 0，但 opencode 是独立进程，实测常驻约 500MB 内存、安装包约 205MB，数据目录起步几十 MB，长期使用可达 GB 级（实测 2.3GB），建议至少预留 2GB 内存和 2GB 磁盘。日志轮转上限约 60MB（runtime 30MB + diagnostic 32MB），会话快照按账号数 × session 大小 × 最多 8 份另计。
+面板内已写明大致资源占用，回答容量问题时以这里为准：问答复用面板进程，额外内存约 0；巡检 psutil 额外内存 <10MB、磁盘约 2–5MB；代维的面板侧约 0，但 opencode 是独立进程，实测常驻约 500MB 内存、安装包约 205MB，数据目录起步几十 MB，长期使用可达 GB 级（实测 2.3GB），建议至少预留 2GB 内存和 2GB 磁盘。日志轮转上限约 60MB（runtime 30MB + diagnostic 32MB），会话快照按账号数 × session 大小 × 最多 4 份另计（单账号每份约 8MB，重启频繁时注意 `data/session-backups` 增长）。
 
 「规则」页普通关键词（`rules.regex=0`）现在按 ASCII 词边界匹配，并跳过链接、域名、`@用户名` 片段：`epx` 不会再命中 `xxx.com/hd...epx...`、`https://x.com/epx`、`epx_bot` 或 `snowman`；中文关键词仍按短语匹配。正则规则（`regex=1`）保持用户表达式原样，要屏蔽链接需在正则里自行加边界。现有 `snow,epx,eplayerx,雪佬` 可用：
 `(?i)(?<![A-Za-z0-9_@./?&=#%+\-])(?:snow|epx|eplayerx|雪佬)(?![A-Za-z0-9_@./?&=#%+\-])`。
@@ -570,7 +578,7 @@ AI 风格学习的记忆蒸馏默认 1600 Token，截断时用 3 倍预算重试
 
 - `data/logs/runtime.log`：5MB × 5 轮转，包含 uvicorn/persona 日志。
 - `data/logs/diagnostic.jsonl`：结构化事件，关键事件名：`app_boot`、`app_shutdown_begin/end`、`session_connect_begin/ok/error`、`session_probe`、`session_snapshot`、`session_restore`、`shutdown_disconnect`、`update`、`ops_ai_chat`。
-- `data/session-backups/<时间>-<原因>/<账号>/tg.session`：启动和更新前用 SQLite backup API 做一致性快照，最多保留 8 份。
+- `data/session-backups/<时间>-<原因>/<账号>/tg.session`：启动和更新前用 SQLite backup API 做一致性快照，最多保留 4 份（`SNAPSHOT_KEEP`，由 `_prune_snapshots` 在每次快照后裁剪）。
 
 **AI 被问“Docker 更新后 TG 掉登录”时必须按这个顺序解释，不要直接让用户重新扫码：**
 
