@@ -1951,6 +1951,21 @@ async function test(name,fn){
     q('#signinGlobalStart').value='00:05';q('#signinGlobalEnd').value='00:41';await ex('saveSigninGlobal()');assert.strictEqual(sent,1);assert(!q('#signinGlobalSave').disabled);assert(q('#signinGlobalResult').textContent.includes('<script>mock save failure'));
     const save=slice('async function saveSigninGlobal(){','function followsGlobalWindow');assert(!/\/run|\/toggle|\/api\/tg|\/api\/ai/.test(save));
   });
+  await test('BOT签到搜索框位于统一执行时间上方并过滤任务字段',async()=>{
+    const searchPos=html.indexOf('id="signinSearchWrap"'),globalPos=html.indexOf('id="signinGlobalCard"');
+    assert(searchPos>0&&searchPos<globalPos,'BOT签到搜索框要放在统一执行时间上方');
+    ex("autos=[{id:1,type:'signin',name:'纸片人签到',target:'@paper_bot',command:'/start',btn_kw:'签到',success_kw:'完成'},{id:2,type:'signin',name:'404签到',target:'@four_bot',command:'/go',btn_kw:'签到',success_kw:'成功'}];renderAutoList('signin')");
+    let markup=q('#aListSign').innerHTML;assert(markup.includes('纸片人签到')&&markup.includes('404签到'));
+    ex("onSigninSearch('paper')");
+    markup=q('#aListSign').innerHTML;assert(markup.includes('纸片人签到')&&!markup.includes('404签到'));
+    ex("onSigninSearch('成功')");
+    markup=q('#aListSign').innerHTML;assert(markup.includes('404签到')&&!markup.includes('纸片人签到'));
+    ex("onSigninSearch('不存在')");
+    markup=q('#aListSign').innerHTML;assert(!markup.includes('纸片人签到')&&!markup.includes('404签到'));
+    assert(q('#aEmptySign').textContent.includes('没有匹配'));
+    q('#signinSearch').value='不存在';ex("resetAccountCaches()");
+    assert.strictEqual(ex('signinQuery'),'');assert.strictEqual(q('#signinSearch').value,'');
+  });
   await test('任务卡片默认收起，紧凑头部含选择图标名称状态执行箭头，底部保留管理',async()=>{
     ex("selectedAccount='default';accountEpoch++;openedAutoIds.clear();accounts=[{id:'default',label:'当前账号'}]");app.cardTask={id:7,type:'signin',name:'签到卡片',target:'@dummy',command:'/sign',win_start:'08:00',win_end:'12:00',enabled:1,last_result:{ts:1,ok:true,reply:'完成',detail:'测试详情'}};ex('autos=[cardTask];renderAutoList(\'signin\')');
     const markup=q('#aListSign').innerHTML;for(const token of ['data-auto-action="select"','data-task-icon="7"','签到卡片','已启用','data-auto-action="run"','data-auto-action="expand"','aria-expanded="false"','data-auto-action="toggle"','data-auto-action="edit"','data-auto-action="duplicate"','data-auto-action="delete"'])assert(markup.includes(token));
@@ -3715,6 +3730,8 @@ async function test(name,fn){
     assert(run("cfEnvCompact({browser_preset:'current',screen_width:1366,screen_height:900,viewport_mode:'off'})").includes('VP 关'),'viewport 关闭时卡片要标 VP 关');
   });
   await test('网页签到流程可配置并只提供真实网页 UA',async()=>{
+    assert(js.includes("else if(h.action==='web_signin')")&&js.includes("add('网址',d.site||'')"),'Web 日志要显示完整网址');
+    assert(js.includes("if(h.action==='web_signin'&&d.site)add(d.site,0)")&&html.includes('log-url-tag'),'Web 日志标签不能截断网址');
     assert(html.includes('id="wUaPreset"'),'网页签到要有 UA 预设');
     assert(html.includes('id="wUA"'),'网页签到要有可编辑 UA');
     assert(html.includes('id="wSuccess"'),'网页签到要能改成功关键词');
